@@ -581,7 +581,7 @@ class Mutation:
 
     @strawberry.mutation
     async def retry_ai(self: "Mutation", data: RetryAiInput) -> IgnoreItemType:
-        # Read snapshot, drop the session, run the agent (don't pin a
+        # Read snapshot, drop the session, run the judge (don't pin a
         # connection across an await boundary), then write results back.
         async with db_session() as session:
             item = await session.get(IgnoreItem, data.id.node_id)
@@ -642,7 +642,7 @@ class Mutation:
         if not prepared:
             return []
 
-        # Phase 2: run agent for each item, gated by AI_ANNOTATE_CONCURRENCY.
+        # Phase 2: run the judge for each item, gated by AI_ANNOTATE_CONCURRENCY.
         from indexer_utils.vid_utils import AI_ANNOTATE_CONCURRENCY
 
         semaphore = asyncio.Semaphore(AI_ANNOTATE_CONCURRENCY)

@@ -1,11 +1,11 @@
-"""web_fetch must never reach a non-public address, directly or by redirect."""
+"""Buzz fetches must never reach a non-public address, directly or by redirect."""
 
 import socket
 
 import httpx
 import pytest
 
-from indexer_utils.ai_tools import webtools as wt
+from indexer_utils.judge import web
 
 PUBLIC = "93.184.215.14"
 
@@ -20,7 +20,7 @@ def dns(monkeypatch):
             raise socket.gaierror("not found")
         return [table[host]]
 
-    monkeypatch.setattr(wt, "_resolve", fake_resolve)
+    monkeypatch.setattr(web, "_resolve", fake_resolve)
     return table
 
 
@@ -40,21 +40,21 @@ def dns(monkeypatch):
 )
 async def test_non_public_addresses_are_blocked(dns, address):
     dns["radarr"] = address
-    assert "non-public" in await wt._blocked("http://radarr:7878/api/v3/system")
+    assert "non-public" in await web.blocked("http://radarr:7878/api/v3/system")
 
 
 async def test_public_address_is_allowed(dns):
     dns["example.com"] = PUBLIC
-    assert await wt._blocked("https://example.com/page") is None
+    assert await web.blocked("https://example.com/page") is None
 
 
 @pytest.mark.parametrize("url", ["ftp://example.com/x", "file:///etc/passwd", "/rel"])
 async def test_non_http_urls_are_blocked(dns, url):
-    assert "http(s)" in await wt._blocked(url)
+    assert "http(s)" in await web.blocked(url)
 
 
 async def test_unresolvable_host_is_blocked(dns):
-    assert "could not resolve" in await wt._blocked("http://nowhere.invalid/")
+    assert "could not resolve" in await web.blocked("http://nowhere.invalid/")
 
 
 def _client_factory(monkeypatch, handler):
@@ -63,7 +63,7 @@ def _client_factory(monkeypatch, handler):
     def make(*args, **kwargs):
         return real(*args, transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(wt, "AsyncClient", make)
+    monkeypatch.setattr(web, "AsyncClient", make)
 
 
 async def test_redirect_to_internal_host_is_not_followed(dns, monkeypatch):
@@ -78,8 +78,8 @@ async def test_redirect_to_internal_host_is_not_followed(dns, monkeypatch):
         return httpx.Response(200, text="secret")
 
     _client_factory(monkeypatch, handler)
-    out = await wt.web_fetch.__wrapped__(None, url="https://example.com/start")
-    assert out["error"].startswith("redirect blocked")
+    with pytest.raises(web.WebError, match="redirect blocked"):
+        await web.fetch_text("https://example.com/start")
     assert fetched == ["https://example.com/start"]
 
 
@@ -95,8 +95,7 @@ async def test_public_redirects_are_followed(dns, monkeypatch):
         return httpx.Response(200, text="<p>hello</p>")
 
     _client_factory(monkeypatch, handler)
-    out = await wt.web_fetch.__wrapped__(None, url="https://example.com/p")
-    assert out["content"] == "hello"
+    assert await web.fetch_text("https://example.com/p") == "hello"
 
 
 async def test_redirect_loop_is_capped(dns, monkeypatch):
@@ -106,5 +105,30 @@ async def test_redirect_loop_is_capped(dns, monkeypatch):
         return httpx.Response(302, headers={"location": "https://example.com/again"})
 
     _client_factory(monkeypatch, handler)
-    out = await wt.web_fetch.__wrapped__(None, url="https://example.com/")
-    assert "too many redirects" in out["error"]
+    with pytest.raises(web.WebError, match="too many redirects"):
+        await web.fetch_text("https://example.com/")
+
+
+async def test_error_status_raises(dns, monkeypatch):
+    dns["example.com"] = PUBLIC
+    _client_factory(monkeypatch, lambda request: httpx.Response(403, text="no"))
+    with pytest.raises(web.WebError, match="HTTP 403"):
+        await web.fetch_text("https://example.com/")
+
+
+async def test_brave_results_keep_only_real_dates(monkeypatch):
+    monkeypatch.setattr(web, "config", lambda key, default=None: "key")
+
+    def handler(request):
+        assert request.url.params["freshness"] == "2025-01-01to2026-12-16"
+        return httpx.Response(200, json={"web": {"results": [
+            {"title": "Review", "url": "https://a.com/r", "page_age": "2026-05-04T10:00:00"},
+            {"title": "Undated", "url": "https://b.com/u"},
+        ]}})  # fmt: skip
+
+    _client_factory(monkeypatch, handler)
+    results = await web.brave_search("Heat review", "2025-01-01to2026-12-16")
+    assert [(r["host"], r["date"]) for r in results] == [
+        ("a.com", "2026-05-04"),
+        ("b.com", ""),
+    ]

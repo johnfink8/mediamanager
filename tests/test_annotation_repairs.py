@@ -2,7 +2,7 @@
 
 Selection (what counts as broken), per-item exponential backoff, and the
 write-back rules — verdict on success, attempt counter on failure, user's
-decision never clobbered. The agent itself is stubbed; its behaviour has its
+decision never clobbered. The judge itself is stubbed; its behaviour has its
 own tests.
 """
 
@@ -21,6 +21,16 @@ FAILED_ATTRS: Dict[str, Any] = {
     "ai": {"failed": True, "value": None, "failure": {"code": "InternalServerError"}}
 }
 OK_ATTRS: Dict[str, Any] = {
+    "ai": {
+        "failed": False,
+        "verdict": "lean_add",
+        "value": True,
+        "score": 0.7,
+        "reason": "great",
+    }
+}
+# A completed block from a recommender that predates the judge.
+PRE_JUDGE_ATTRS: Dict[str, Any] = {
     "ai": {"failed": False, "value": True, "score": 0.8, "reason": "great"}
 }
 
@@ -78,6 +88,7 @@ async def test_find_broken_pending_selects_only_undecided_without_verdict() -> N
         _seed("missing-ai", attrs={}),
         _seed("null-attrs", attrs=None),
         _seed("healthy", attrs=OK_ATTRS),
+        _seed("pre-judge", attrs=PRE_JUDGE_ATTRS),
         _seed("decided-ignore", attrs=FAILED_ATTRS, ignore=True),
         _seed("decided-added", attrs=FAILED_ATTRS, added=True),
         _seed("never-shown", attrs=FAILED_ATTRS, shown=False),
@@ -89,7 +100,7 @@ async def test_find_broken_pending_selects_only_undecided_without_verdict() -> N
     )
     async with db_session() as session:
         found = await repairs.find_broken_pending(session)
-    assert {i.uid for i in found} == {"failed", "missing-ai", "null-attrs"}
+    assert {i.uid for i in found} == {"failed", "missing-ai", "null-attrs", "pre-judge"}
 
 
 async def test_find_orders_newest_first() -> None:
@@ -103,7 +114,7 @@ async def test_find_orders_newest_first() -> None:
 
 
 def _stub_annotate(monkeypatch: Any, outcomes: Dict[str, Any]) -> Dict[str, list]:
-    """Replace the agent with per-uid scripted results (dict / exception)."""
+    """Replace the judge with per-uid scripted results (dict / exception)."""
     seen: Dict[str, list] = {"uids": []}
 
     async def fake(item_type: str, uid: str, title: str, attrs: Dict[str, Any]) -> Any:
@@ -178,7 +189,7 @@ async def test_decision_made_during_the_run_is_never_clobbered(
 ) -> None:
     await _seed_all(_seed("user-race", attrs=FAILED_ATTRS))
 
-    # The user clicks Ignore while the agent is still running.
+    # The user clicks Ignore while the judge is still running.
     async def decide_then_succeed(
         item_type: str, uid: str, title: str, attrs: Any
     ) -> Dict[str, Any]:

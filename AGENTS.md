@@ -4,7 +4,7 @@
 
 **mediamanager** — a personal media-queue app: FastAPI + Strawberry GraphQL backend,
 React/Relay frontend, Postgres 16 + pgvector. It ingests new movie/TV candidates from
-indexers, runs an agentic AI recommendation pipeline (openai-agents SDK) over each
+indexers, runs an LLM judge (one grounded verdict per candidate) over each
 candidate, and shows the user a ranked queue to add or ignore. Plex/Radarr/Sonarr
 integrations track what's already owned.
 
@@ -22,14 +22,15 @@ endpoint for the owner's own AI connector.
 
 - **Model server**: a self-hosted OpenAI-compatible gateway (vLLM/sFNX on LAN GPUs).
   Unauthenticated by design on the LAN; it is *expected* to blip (502s, restarts).
-  Output from it is guided into Pydantic/JSON-schema shapes before any code consumes
-  it; tool arguments are validated and clipped (`ai_tools/shared.py`, `safe_tool.py`).
-- **External metadata** (TMDB, Radarr/Sonarr, Plex, Brave Search, web pages the agent
-  fetches): untrusted content. It is treated as text fed to the model or clipped into
-  JSONB attributes — never executed, and DB access from tools is read-only via
-  parameterized SQLAlchemy.
-- **Writes**: the agent's tools only read; state changes (add/ignore/retry) come from
-  the authenticated GraphQL UI or the owner's MCP calls.
+  The judge's reply is parsed and validated (`judge/verdict.py`: verdict must be one of
+  four values, reason non-empty) before anything is stored; a bad reply is retried, then
+  recorded as a failure for the repair job.
+- **External metadata** (TMDB, Radarr/Sonarr, Plex, Brave Search, the coverage pages
+  the buzz step fetches): untrusted content. It is treated as text fed to the model or
+  stored in JSONB attributes — never executed. Page fetches go only to public addresses,
+  every redirect hop included (`judge/web.py`).
+- **Writes**: the judge has no tools; state changes (add/ignore/retry) come from the
+  authenticated GraphQL UI or the owner's MCP calls.
 
 ## Stage
 

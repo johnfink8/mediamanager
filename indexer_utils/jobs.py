@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from .judge.backfill import hydrate_pool
 from .plex_utils import scan_and_index_plex_library
 from .vid_utils import check_movies, check_shows, get_movie_titles, get_show_titles
 
@@ -34,9 +35,21 @@ def _signal_event(item_type: str) -> None:
         event.set()
 
 
+async def _plex_scan_and_hydrate() -> None:
+    await scan_and_index_plex_library()
+    stats = await hydrate_pool()
+    logger.info(
+        "Judge backfill finished: %d rows, %d hydrated, %d without TMDB facts",
+        stats["rows"],
+        stats["hydrated"],
+        stats["no_facts"],
+    )
+
+
 def run_plex_library_scan() -> None:
-    """Job: weekly walk of every Plex library, upsert ``IgnoreItem`` rows."""
-    asyncio.run(scan_and_index_plex_library())
+    """Job: weekly walk of every Plex library, upsert ``IgnoreItem`` rows,
+    then give new library titles the facts and vectors the judge reads."""
+    asyncio.run(_plex_scan_and_hydrate())
 
 
 async def _run_check_new_items_async() -> None:

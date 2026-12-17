@@ -358,9 +358,9 @@ async def ignore_item(item_id: int) -> Dict[str, Any]:
 
 @safe_tool
 async def retry_ai(item_id: int) -> Dict[str, Any]:
-    """Re-run the recommendation agent on a candidate and store the verdict.
+    """Re-run the recommendation judge on a candidate and store the verdict.
 
-    Spends OpenAI tokens. Reads a snapshot, runs the agent without holding
+    Spends LLM tokens. Reads a snapshot, runs the judge without holding
     a DB connection across the await, then writes the refreshed ``ai`` block.
     """
     async with db_session() as session:
@@ -394,7 +394,7 @@ async def refresh_item(item_id: int) -> Dict[str, Any]:
 
     Unlike retry_ai (which re-verdicts on the existing data), this first
     refreshes the item's ratings and metadata from the source, then re-runs
-    the agent. The single-item counterpart to recheck_visible. Spends tokens.
+    the judge. The single-item counterpart to recheck_visible. Spends tokens.
     """
     async with db_session() as session:
         item = await session.get(IgnoreItem, item_id)
@@ -444,7 +444,7 @@ async def set_recommendation_preference(
 
 @safe_tool
 async def recheck_visible(item_type: str) -> Dict[str, Any]:
-    """Re-fetch ratings/metadata and re-run the agent for every open item of a type.
+    """Re-fetch ratings/metadata and re-run the judge for every open item of a type.
 
     Heavy: refreshes external details and re-annotates the whole visible
     list for ``item_type`` ("mv" or "tv"). Returns how many were refreshed.

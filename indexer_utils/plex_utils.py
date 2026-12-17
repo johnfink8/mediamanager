@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -77,65 +76,6 @@ def _extract_imdb_from_guid(guid_value: Any) -> Optional[str]:
     imdb_id = imdb_id.split("?")[0]
     imdb_id = imdb_id.strip()
     return imdb_id or None
-
-
-_PLEX_DETAIL_FIELDS = (
-    "viewCount",
-    "lastViewedAt",
-    "audienceRating",
-    "rating",
-    "userRating",
-    "addedAt",
-    "summary",
-    "duration",
-    "contentRating",
-)
-
-
-_YEAR_TOKEN = re.compile(r"(?<=\s)(?:19|20)\d\d\b")
-
-
-def release_title(name: str, year: Optional[int] = None) -> str:
-    """The film's title from a release name, for searching Plex.
-
-    ``The.Uprising.2026.1080p.AMZN.WEB-DL`` -> ``The Uprising``. The cut
-    is at the release ``year`` when given, else the last year-like token,
-    so a year in the title survives (``Blade.Runner.2049.2017``). A name
-    that already has spaces is taken to be a real title and kept as is.
-    """
-    if " " in name.strip():
-        return name.strip()
-    spaced = name.replace(".", " ").replace("_", " ")
-    tokens = list(_YEAR_TOKEN.finditer(spaced))
-    cut = [m for m in tokens if year and m.group() == str(year)] or tokens
-    return (spaced[: cut[-1].start()] if cut else spaced).strip()
-
-
-def get_plex_details(
-    imdb_id: str, titles: List[Optional[str]]
-) -> Optional[Dict[str, Any]]:
-    """Find a movie in Plex by IMDb id; a slim dict with view/rating fields.
-
-    Plex searches by title, so each of ``titles`` is tried in turn and a
-    result only counts when its IMDb guid is ``imdb_id`` — the catalog
-    title is often a release name, which an exact title match never finds.
-    Returns None when Plex doesn't have it; raises when Plex can't be asked.
-    """
-    for title in dict.fromkeys(t for t in titles if t):
-        for entry in _search_hub(title, "movie"):
-            if _extract_ids_from_metadata(entry)[0] == imdb_id:
-                return {k: entry.get(k) for k in _PLEX_DETAIL_FIELDS if k in entry}
-    return None
-
-
-async def aget_plex_details(
-    imdb_id: str, titles: List[Optional[str]]
-) -> Optional[Dict[str, Any]]:
-    return await asyncio.to_thread(get_plex_details, imdb_id, titles)
-
-
-async def aget_recently_played(limit: int = 40) -> List[Dict[str, Any]]:
-    return await asyncio.to_thread(get_recently_played, limit)
 
 
 def _extract_tvdb_from_guid(guid_value: Any) -> Optional[str]:
@@ -483,15 +423,6 @@ def _search_hub(query: str, hub_type: str) -> List[Dict[str, Any]]:
             items: List[Dict[str, Any]] = hub.get("Metadata") or []
             return items
     return []
-
-
-def hub_search(query: str, hub_type: str) -> List[Dict[str, Any]]:
-    """Public surface of :func:`_search_hub` for callers outside this module.
-
-    Plex does the matching; callers verify that a result is what they asked
-    for (title + year) rather than re-implementing the match.
-    """
-    return _search_hub(query, hub_type)
 
 
 def search_videos(
