@@ -32,7 +32,9 @@ def parse_verdict(content: str) -> Dict[str, Any]:
         raise ValueError(f"bad verdict {obj.get('verdict')!r}")
     if not isinstance(obj.get("reason"), str) or not obj["reason"].strip():
         raise ValueError("missing reason")
-    evidence = obj.get("evidence") or []
+    evidence = obj.get("evidence", [])
+    if not isinstance(evidence, list):
+        raise ValueError(f"evidence is not a list: {evidence!r}")
     return {
         "verdict": obj["verdict"],
         "reason": obj["reason"].strip(),

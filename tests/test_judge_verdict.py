@@ -28,6 +28,8 @@ def test_parse_strips_thinking_and_unknown_evidence() -> None:
         ("no json here", "no JSON object"),
         ('{"verdict": "maybe", "reason": "x"}', "bad verdict"),
         ('{"verdict": "add", "reason": "  "}', "missing reason"),
+        ('{"verdict": "add", "reason": "x", "evidence": true}', "not a list"),
+        ('{"verdict": "add", "reason": "x", "evidence": null}', "not a list"),
     ],
 )
 def test_parse_rejects(reply: str, error: str) -> None:

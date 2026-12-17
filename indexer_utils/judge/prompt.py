@@ -61,13 +61,14 @@ def facts_block(item_type: str, release: str, f: Dict[str, Any]) -> str:
 def people_block(people: Dict[str, List[PoolItem]]) -> str:
     """Each person's record over titles they were offered; owned library titles
     are background, since the library holds only adds and would make every
-    record perfect."""
+    record perfect. Skips from before ``SINCE`` are left out: the shown flag
+    wasn't reliable then, so they aren't known offers."""
     lines = []
     for name, items in people.items():
-        if not items:
-            continue
         offered = [it for it in items if it.is_offer]
-        owned = [it for it in items if not it.is_offer]
+        owned = [it for it in items if it.added and not it.is_offer]
+        if not offered and not owned:
+            continue
         added = [it.facts["title"] for it in offered if it.added]
         skipped = [it.facts["title"] for it in offered if not it.added]
         if offered:

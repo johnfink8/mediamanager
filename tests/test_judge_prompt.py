@@ -34,8 +34,10 @@ def test_people_record_counts_offers_and_treats_the_rest_as_owned() -> None:
             _item("The Idea of You", True, SINCE + 2 * DAY),
             _item("Interstellar", True, None),  # library
             _item("Old Queue Add", True, SINCE - DAY),  # before SINCE: owned
+            _item("Old Queue Skip", False, SINCE - DAY),  # before SINCE: dropped
         ],
         "Nobody": [],
+        "Old Skips Only": [_item("Older Skip", False, SINCE - DAY)],
         "Newcomer": [_item("Library Only", True, None)],
     }
     assert people_block(people).splitlines() == [
