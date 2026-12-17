@@ -4,7 +4,7 @@ A candidate enters the queue with its ``ai`` block written during ingest.
 When that run fails — a gateway 502 on a schema-rejected response, a dropped
 connection, an embedding outage — the item sits in the queue showing no
 verdict until someone hits Retry by hand. This pass finds those items and
-re-runs the annotation so transient outages heal themselves; it is registered
+re-runs the judge so transient outages heal themselves; it is registered
 as the ``annotation_repairs`` APScheduler job.
 
 Each failed repair is recorded on ``ai.repair`` (attempt count + timestamp)
@@ -33,8 +33,8 @@ from .session import db_session
 
 logger = logging.getLogger(__name__)
 
-# Items re-annotated per pass. Each run is a full agent conversation on the
-# shared GPU; a bounded batch keeps a big backlog from starving ingest.
+# Items re-annotated per pass. Each is a web research pass plus a judge call
+# on the shared GPU; a bounded batch keeps a big backlog from starving ingest.
 REPAIR_BATCH_LIMIT = max(1, int(config("AI_REPAIR_BATCH_LIMIT", default=10)))
 MAX_BACKOFF_HOURS = 24.0
 
@@ -57,7 +57,8 @@ def _repair_state(attrs: Dict[str, Any]) -> Tuple[int, float]:
 
 
 async def find_broken_pending(session: AsyncSession) -> List[IgnoreItem]:
-    """Pending queue items whose ``ai`` block is missing or failed.
+    """Pending queue items with no judge verdict: ``ai`` missing, failed, or
+    written by an earlier recommender that left no ``verdict``.
 
     "Pending" matches what the user sees: shown, not added, not ignored, and
     not sitting out a defer window. Decided rows are excluded — a verdict
@@ -74,7 +75,11 @@ async def find_broken_pending(session: AsyncSession) -> List[IgnoreItem]:
             IgnoreItem.ignore.is_(False),
             IgnoreItem.added.is_(False),
             or_(IgnoreItem.defer_until.is_(None), IgnoreItem.defer_until <= now),
-            or_(ai.is_(None), ai.op("->>")("failed") == "true"),
+            or_(
+                ai.is_(None),
+                ai.op("->>")("failed") == "true",
+                ai.op("->>")("verdict").is_(None),
+            ),
         )
         .order_by(IgnoreItem.created_at.desc())
     )
@@ -84,9 +89,9 @@ async def find_broken_pending(session: AsyncSession) -> List[IgnoreItem]:
 async def repair_broken_annotations(limit: int = REPAIR_BATCH_LIMIT) -> Dict[str, int]:
     """Re-run the annotation for broken pending items. Returns run stats.
 
-    Mirrors ``recheck_visible``: snapshot rows, run agents outside a session,
+    Mirrors ``recheck_visible``: snapshot rows, judge them outside a session,
     write results back under ``AI_ANNOTATE_CONCURRENCY``. Items decided while
-    an agent was running are left alone.
+    the judge was running are left alone.
     """
     # Lazy import: vid_utils pulls in the indexer/arr stack; keep it off the
     # scheduler-boot path like jobs.py's other helpers do at module level.
@@ -159,7 +164,7 @@ async def repair_broken_annotations(limit: int = REPAIR_BATCH_LIMIT) -> Dict[str
         for c, outcome in zip(due, results):
             fresh = await session.get(IgnoreItem, c["id"])
             if fresh is None or fresh.ignore or fresh.added or not fresh.shown:
-                # The user decided (or un-shelved) while the agent ran —
+                # The user decided (or un-shelved) while the judge ran —
                 # their state wins, never write a stale verdict over it.
                 stats["decided_away"] += 1
                 continue

@@ -17,7 +17,6 @@ flake8-annotations
 mypy
 alembic
 openai>=1.0.0
-openai-agents>=0.17.0
-playwright==1.63.0
+httpx
 apscheduler>=3.10,<4
 fastmcp>=2.11

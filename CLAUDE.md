@@ -24,16 +24,15 @@ After symlinking, verify: `ruff --version && npx relay-compiler --version` (you 
 
 ## Project Overview
 
-Full-stack media manager app: **FastAPI + Strawberry GraphQL** backend (Python), **React + Relay + TypeScript** frontend. The backend manages Plex/Radarr/Sonarr integrations and an agentic, AI-powered recommendation pipeline backed by **Postgres + pgvector** for semantic search.
+Full-stack media manager app: **FastAPI + Strawberry GraphQL** backend (Python), **React + Relay + TypeScript** frontend. The backend manages Plex/Radarr/Sonarr integrations and an LLM-judge recommendation pipeline backed by **Postgres + pgvector** for similarity search.
 
 ## Architecture
 
 - `indexer_utils/` — Python backend (FastAPI app, GraphQL schema, async SQLAlchemy models, integrations)
-  - `ai_recs.py` — orchestrates the per-candidate recommendation flow
-  - `ai_tools/` — the openai-agents-SDK recommendation Agent and its tools
-  - `prompts/` — system prompts for the recommendation agent + discovery subagents (`.md`)
-  - `vector_search.py` — pgvector embedding + synopsis-similarity queries (768-dim, `embeddinggemma-cpu`)
-  - `taste_signal.py` — builds the `taste_signal` payload block (neighbour×critic cohort cross-tab + per-attribute add-rates + whole-library cast cross-reference), the cohort cross-tab Redis-cached by era
+  - `ai_recs.py` — per-candidate annotation: runs the judge and writes the `ai` block
+  - `judge/` — the recommendation judge: TMDB facts, evidence queries, web buzz, prompt, verdict call, facts backfill
+  - `prompts/judge.md` — the judge's rubric (system prompt)
+  - `vector_search.py` — embeddings (768-dim, `embeddinggemma`) and the `synopsis_vector` column
 - `src/` — React/TypeScript frontend (Relay, MUI)
 - `alembic/` — DB migrations
 - `tests/` — Python unit tests (run against a real pgvector Postgres, see below)
@@ -60,36 +59,27 @@ Postgres 16 with the **pgvector** extension (`pgvector/pgvector:pg16` image). Th
 
 ## Recommendation Pipeline
 
-Entry point: `annotate_with_ai_async(item_type, uid, title, attrs)` in `indexer_utils/ai_recs.py`, called during candidate ingest (`vid_utils.py`) and on GraphQL re-annotation (`schema.py`). Per candidate it:
+Entry point: `annotate_with_ai_async(item_type, uid, release, attrs)` in `indexer_utils/ai_recs.py`, called during candidate ingest (`vid_utils.py`), by the `annotation_repairs` job (`repairs.py`) and on GraphQL/MCP re-annotation. `release` is the name the candidate arrived under. Per candidate it makes **one** LLM call — a judge, not an agent:
 
-1. Hydrates metadata (TMDB cast/director/release-count via `tmdb.py`).
-2. Researches a short synopsis with the synopsis agent (`ai_tools/synopsis.py`: web tools, fed TMDB's overview/franchise/networks via `tmdb.get_title_details`, told never to invent a plot) and embeds `title + synopsis` into the pgvector `synopsis_vector` column (`vector_search.upsert_item_vector`). The title is TMDB's (`tmdb_title`), never a release filename. For brand-new candidates the row doesn't exist yet, so the vector is stashed in `attrs["_synopsis_vector_tmp"]` and attached after insert.
-3. Builds a user payload including a pre-computed `library_profile` (aggregate taste, see `library_profile.py`) and a `taste_signal` block (`taste_signal.py`): raw historical add counts over the candidate's decided ±2yr same-type cohort, broken out by the synopsis-neighbour × critic-presence cross-tab and per-attribute (network/language/genre), plus a `cast_xref` counting how many added titles each of the candidate's cast appears in (whole-library, cross-era — not bounded to the cohort window). The model reads counts as rates itself; the cohort cross-tab is Redis-cached by `(item_type, year)`.
-4. Runs the recommendation **Agent** and writes a single consolidated `ai` block back onto `attrs` (verdict, score, reason, synopsis, tool log, turn/tool-call counts, failure info).
+1. **Facts** (`judge/facts.py`): resolve the title on TMDB (stored `tmdb_id`, else `/find` by IMDb/TVDB uid) and store a compact record as `attributes["facts"]` (title, year, genres, overview, origin, companies, cast top 8, directors/creators, franchise collection, `people`).
+2. **Vector**: embed `embed_text(facts)` (`"Title (year). Genres: …. overview"`) into `synopsis_vector`. For a brand-new candidate the row doesn't exist yet, so the vector is stashed in `attrs["_synopsis_vector_tmp"]` and attached after insert.
+3. **Buzz** (`judge/buzz.py`): Brave search for reviews from the last two years, the arr/TMDB ratings, the Wikipedia lead and reception section, and the text of the top three coverage pages (guarded fetch in `judge/web.py`: every hop must resolve to a public address). The search is required — no key, quota or outage fails the judgement (stage `buzz`) so it's retried rather than read as "no coverage"; a failed Wikipedia lookup or page fetch is logged and stays in the prompt as "failed: …". A year-less Wikipedia title ("X (film)") is used only when its lead names the release year ±1, so a remake never gets the original's article.
+4. **Evidence** (`judge/evidence.py`), all SQL over *decided* rows that carry facts (`vector_search.decided_by_user`: added, or ignored after being shown): the 10 nearest added and 10 nearest skipped titles by cosine distance, the base rate (adds / offers of this type since `SINCE` = 2026-02-22, when the `shown` flag became reliable), each credited person's offered/added/skipped record (older adds count as owned titles), and the franchise's other entries.
+5. **Verdict** (`judge/verdict.py`, rubric in `prompts/judge.md`): one of `add`, `lean_add`, `lean_skip`, `skip` plus a reason that names the deciding evidence. Up to 3 attempts on an unparseable reply.
 
-The agent itself lives in `indexer_utils/ai_tools/` and is built on the **openai-agents SDK** (`openai-agents` package):
+The `ai` block records `verdict`, `reason`, `value` (add or lean_add), `score` (verdict's sort position: 0.9/0.7/0.3/0.1), the evidence summary (base rate, neighbour titles, people, franchise), the buzz, the full prompt, timing and token usage. Any failed step writes `failed: true` with `failure: {code, message, stage}` (`facts`, `embedding`, `buzz`, `judge`, `client`); the hourly repair job re-judges failed items and any pending item without a `verdict`.
 
-- `agent.py` — `build_agent()` wires per-item-type tools and a Pydantic `Recommendation` (`recommend: bool`, `score: 0–1`, `reason`) as the structured `output_type`. `run_recommendation()` drives `Runner.run` with tracing disabled and a per-run `AsyncOpenAI` client (closed on exit to avoid leaking sockets across `asyncio.run` loops). Model failures (turn cap, tool-budget cap, transport error) are captured as `result.failure`, not raised.
-- **Tools** (all `@safe_tool`-wrapped so a tool exception comes back to the model as an error payload instead of killing the run):
-  - `searches.py` — `search_similar_by_synopsis` (pgvector cosine distance), `search_by_genre`, `search_by_network`. All query *added* library items only; rating filters are per-source (`imdb_min`, `rt_min`, …).
-  - `inspections.py` — `get_item_details`, `get_user_history`, `check_added_history` (fan out to DB / Plex / Radarr / Sonarr).
-  - `discoveries.py` — `search_recent_releases` (movies only), `search_recent_tv` (TV only), `search_title_buzz`. These are nested subagents that research with the local `brave_search` + `web_fetch` tools from `webtools.py` (static fetch by default; `render=true` runs a headless chromium) instead of OpenAI's hosted WebSearchTool; they return prose dossiers (no JSON schema — the consumer is another LLM) and cache results in Redis.
-  - `cast_history.py` — `search_cast_history`, a tool-bearing research subagent. The people-set is the candidate's top-10 cast (billing order) plus director; a deterministic-SQL catalog cross-reference (cast and/or director, leave-one-out, type-scoped) is embedded as a *seed only*. The subagent then establishes each person's actual career (own knowledge + `brave_search`/`web_fetch` — incl. a `web_search` alias, since qwen insists on that name) and verifies a sample of it against the user's Plex with `check_titles`, which delegates matching to Plex's own `/hubs/search` API (via `plex_utils.hub_search`) and only checks title + year ±1 on what Plex returns — no local matching, no watch history. The dossier reports career-relative rates ("X of Y works are in your library") and a per-person pattern label. Cached 6h at `mediamanager:cast_history:v5:{type}:{uid}`; a failed subagent returns `error` (no signal), never a negative.
-- `research.py` — `ResearchSpec` + `run_research`, the one runner behind every research subagent (synopsis, buzz, cast history, release windows): per-run client, `TurnBudget`, `AuditHooks` tool log, errors returned not raised.
-- `hooks.py` — `AuditHooks` records per-call timing/outcome/arguments and enforces a cumulative tool-call budget (the SDK only caps turns).
-- `base.py` — `ToolContext` (item_type + candidate) passed to every tool via `RunContextWrapper`.
-
-Relevant env (via `python-decouple`/`.env`): `OPENAI_BASE_URL` (local OpenAI-compatible chat server), `OPENAI_API_KEY` (fake — the servers are unauthenticated), `OPENAI_MODEL` (default `qwen3.8`; every agent, including the research subagents, runs on it), `OPENAI_EMBEDDING_MODEL` (default `embeddinggemma-cpu:latest`, 768-dim L2-normalized), `OPENAI_EMBEDDING_BASE_URL` (where embeddings are served; defaults to `OPENAI_BASE_URL`), `OPENAI_CONTEXT_TOKENS` (the chat model's window, for the turn budget), `AI_AGENT_MAX_TURNS` (6), `AI_AGENT_MAX_TOOL_CALLS` (16), `BRAVE_API_KEY` (Brave Search API for the discovery subagents). A gateway that serves both chat and `/v1/embeddings` needs only `OPENAI_BASE_URL`; a chat-only server (e.g. Strata) needs `OPENAI_EMBEDDING_BASE_URL` pointed at one that embeds.
-
-### Research harness
-
-`research_harness.py` runs any research subagent live — `synopsis`, `buzz`, `cast`, `recent-releases`, `recent-tv` — through the same prompt builders and real inputs production uses (catalog row hydrated from TMDB; nothing written to the DB), skipping only the Redis caches. `--cases` runs a curated set of real candidates (new releases, sequels, remakes, non-English TV); `--dry-run` prints the input only; records (input, output, tool log with arguments) land in `research_runs/` (gitignored). Run it on the app's network:
+**Facts backfill** (`judge/backfill.py`): library titles arrive from the Plex scan without facts or vectors, so the weekly `plex_library_scan` job hydrates every decided row lacking `facts` afterwards. Run it by hand after a restore or an embedding-model change:
 
 ```bash
-docker run --rm --network container:servermonitor-servermonitor-1 \
-    -v "$PWD":/opt/servermonitor servermonitor-servermonitor \
-    python research_harness.py synopsis --cases
+docker compose exec app python -m indexer_utils.judge.backfill [--retry-errors]
 ```
+
+A row TMDB has no match for gets `facts = {"error": …}` and is skipped until `--retry-errors`; a TMDB failure (outage, bad key, rate limit) leaves the row untouched and makes the run raise after finishing, so the scheduled job fails visibly and the next run retries. Rows with facts but no vector are re-hydrated. Changing `embed_text` or the embedding model means every stored vector is stale: clear `facts` (or the vectors) and re-run it.
+
+The rubric was tuned offline by replaying Feb–May 2026 queue decisions (gitignored `local/replay/`); change `prompts/judge.md` there first and compare verdict buckets against what the user actually added.
+
+Relevant env (via `python-decouple`/`.env`): `OPENAI_BASE_URL` (local OpenAI-compatible chat server), `OPENAI_API_KEY` (fake — the servers are unauthenticated), `OPENAI_MODEL` (the judge's model), `OPENAI_EMBEDDING_MODEL`, `OPENAI_EMBEDDING_BASE_URL` (where embeddings are served; defaults to `OPENAI_BASE_URL`), `BRAVE_API_KEY` (buzz search), `AI_ANNOTATE_CONCURRENCY` (judged candidates in flight during ingest), `AI_REPAIR_BATCH_LIMIT`.
 
 ## Code Style & Tooling
 

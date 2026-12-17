@@ -75,11 +75,10 @@ async def _afinish_movie_candidate(
     attrs: Dict[str, Any] = candidate["attrs"]
     result: Dict[str, Any] = candidate["result"]
     poster = result.get("remotePoster")
-    annotation_title = result.get("title", normalized_title)
 
     async with semaphore:
         enriched_attrs = await annotate_with_ai_async(
-            "mv", imdb_id, annotation_title, attrs
+            "mv", imdb_id, normalized_title, attrs
         )
 
     note = "Flagged for review"

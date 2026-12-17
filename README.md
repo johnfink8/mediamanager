@@ -4,8 +4,7 @@ A self-hosted media manager I built and use daily. Pulls new releases through Ra
 
 ## What's interesting
 
-- **Agentic recommender** — [`ai_recs.py`](indexer_utils/ai_recs.py) drives a recommendation Agent built on the [openai-agents SDK](https://github.com/openai/openai-agents-python) ([`ai_tools/`](indexer_utils/ai_tools/)) over a set of inspection / search / discovery tools. The model iterates — looks up a candidate, checks prior feedback, searches the library for taste-matched neighbours, web-searches current releases — then returns a structured verdict.
-- **Vector recall on synopses.** Each item's synopsis is embedded into a pgvector column; cosine similarity surfaces taste-matched library examples. From it the recommender also gets a live `taste_signal` — historical add-rates over the candidate's same-era cohort, cross-tabbed by nearest-synopsis-neighbour accept-rate × critic-rating presence (plus per-network/genre rates and a cast cross-reference against the added library), so a low raw count reads against the right baseline instead of as a veto.
+- **An LLM judge, grounded in my own decisions.** For each new release [`judge/`](indexer_utils/judge/) gathers evidence — the most similar titles I added and the ones I skipped (pgvector cosine search over TMDB synopses), my record with its cast and director, the franchise, how often I add what I'm offered, and the web's reviews — and one model call returns add / lean add / lean skip / skip with a reason that names the deciding evidence. The rubric was tuned by replaying months of real queue decisions.
 - **GraphQL + Relay with live subscriptions.** Strawberry on the server, Relay on the client, `graphql-ws` so background ingest jobs push UI updates.
 - **Scheduler-driven ingest.** APScheduler runs the indexer checks on a schedule and writes through a Redis cache; the GraphQL layer reads through the cache, not the upstream APIs.
 
