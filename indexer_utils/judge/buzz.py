@@ -29,7 +29,8 @@ SKIP_HOSTS = (
     "instagram.com", "facebook.com", "x.com", "twitter.com",
 )  # fmt: skip
 WIKI_API = "https://en.wikipedia.org/w/api.php"
-WIKI_UA = {"User-Agent": "mediamanager/1.0 (self-hosted media curator)"}
+# Wikimedia's robot policy 403s API clients whose User-Agent carries no contact.
+WIKI_UA = {"User-Agent": "mediamanager/1.0 (https://github.com/johnfink8/mediamanager)"}
 _SECTION = re.compile(
     r"^==+ *(Reception|Critical response|Critical reception|Release) *==+$", re.M
 )
