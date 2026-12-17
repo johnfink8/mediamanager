@@ -27,6 +27,7 @@ MOVIE: Dict[str, Any] = {
     "runtime": 170,
     "vote_average": 7.9,
     "vote_count": 7000,
+    "external_ids": {"imdb_id": "tt0113277", "wikidata_id": "Q492081"},
     "credits": {
         "cast": [{"name": f"Actor {i}"} for i in range(12)],
         "crew": [
@@ -62,6 +63,7 @@ def test_movie_facts() -> None:
     assert f["cast"] == [f"Actor {i}" for i in range(8)]
     assert f["directors"] == ["Michael Mann"]
     assert f["collection"] is None
+    assert f["wikidata_id"] == "Q492081"
     assert f["people"] == f["cast"] + ["Michael Mann"]
 
 
@@ -78,6 +80,7 @@ def test_series_facts_credit_creators_not_directors() -> None:
     assert f["networks"] == ["BBC One"]
     assert f["series_type"] == "Scripted"
     assert "directors" not in f
+    assert f["wikidata_id"] == ""
     assert f["people"] == [
         "David Mitchell",
         "Anna Maxwell Martin",

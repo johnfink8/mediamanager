@@ -13,7 +13,7 @@ import asyncio
 import logging
 import re
 from datetime import date, timedelta
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from httpx import AsyncClient, HTTPError
 
@@ -29,6 +29,7 @@ SKIP_HOSTS = (
     "instagram.com", "facebook.com", "x.com", "twitter.com",
 )  # fmt: skip
 WIKI_API = "https://en.wikipedia.org/w/api.php"
+WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 # Wikimedia's robot policy 403s API clients whose User-Agent carries no contact.
 WIKI_UA = {"User-Agent": "mediamanager/1.0 (https://github.com/johnfink8/mediamanager)"}
 _SECTION = re.compile(
@@ -81,30 +82,61 @@ def _mentions_year(lead: str, year: str) -> bool:
     return any(str(int(year) + d) in lead for d in (-1, 0, 1))
 
 
-async def wikipedia(title: str, year: str, item_type: str) -> Dict[str, Any]:
+async def _enwiki_title(client: AsyncClient, wikidata_id: str) -> Optional[str]:
+    """The English Wikipedia article Wikidata links to this title, if any."""
+    resp = await client.get(WIKIDATA_API, params={
+        "action": "wbgetentities", "ids": wikidata_id, "props": "sitelinks",
+        "sitefilter": "enwiki", "format": "json",
+    })  # fmt: skip
+    resp.raise_for_status()
+    entity = (resp.json().get("entities") or {}).get(wikidata_id) or {}
+    title = ((entity.get("sitelinks") or {}).get("enwiki") or {}).get("title")
+    return str(title) if title else None
+
+
+async def _article_text(client: AsyncClient, article: str) -> Optional[Tuple[str, str]]:
+    """(resolved title, plain text) of an article, or None when it's missing."""
+    resp = await client.get(WIKI_API, params={
+        "action": "query", "prop": "extracts", "explaintext": 1,
+        "titles": article, "redirects": 1, "format": "json",
+    })  # fmt: skip
+    resp.raise_for_status()
+    pages = (resp.json().get("query") or {}).get("pages") or {}
+    page: Dict[str, Any] = next(iter(pages.values()), {})
+    text = page.get("extract") or ""
+    if "missing" in page or not text:
+        return None
+    return str(page.get("title") or article), text
+
+
+def _summary(article: str, text: str) -> Dict[str, Any]:
+    m = _SECTION.search(text)
+    return {
+        "article": article,
+        "lead": text.split("\n==", 1)[0].strip()[:700],
+        "reception": text[m.start() : m.start() + 1500].strip() if m else "",
+    }
+
+
+async def wikipedia(
+    title: str, year: str, item_type: str, wikidata_id: str = ""
+) -> Dict[str, Any]:
+    """The title's article: the one Wikidata links when TMDB gives its id,
+    else the first disambiguated title that exists and fits the year."""
     try:
         async with AsyncClient(timeout=20.0, headers=WIKI_UA) as client:
+            linked = await _enwiki_title(client, wikidata_id) if wikidata_id else None
+            if linked:
+                found = await _article_text(client, linked)
+                if found:
+                    return _summary(*found)
             for candidate, pinned in _wiki_titles(title, year, item_type):
-                resp = await client.get(WIKI_API, params={
-                    "action": "query", "prop": "extracts", "explaintext": 1,
-                    "titles": candidate, "redirects": 1, "format": "json",
-                })  # fmt: skip
-                resp.raise_for_status()
-                pages = (resp.json().get("query") or {}).get("pages") or {}
-                page: Dict[str, Any] = next(iter(pages.values()), {})
-                text = page.get("extract") or ""
-                if "missing" in page or not text:
+                found = await _article_text(client, candidate)
+                if not found:
                     continue
-                lead = text.split("\n==", 1)[0].strip()
-                if not pinned and not _mentions_year(lead[:700], year):
-                    continue
-                m = _SECTION.search(text)
-                section = text[m.start() : m.start() + 1500].strip() if m else ""
-                return {
-                    "article": page.get("title"),
-                    "lead": lead[:700],
-                    "reception": section,
-                }
+                lead = found[1].split("\n==", 1)[0]
+                if pinned or _mentions_year(lead[:700], year):
+                    return _summary(*found)
     except (HTTPError, ValueError) as exc:
         logger.warning("buzz: Wikipedia lookup for %r failed: %s", title, exc)
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -142,7 +174,8 @@ async def research_buzz(
         :ARTICLES
     ]
     wiki, *articles = await asyncio.gather(
-        wikipedia(title, year, item_type), *(article(u, title) for u in urls)
+        wikipedia(title, year, item_type, facts.get("wikidata_id") or ""),
+        *(article(u, title) for u in urls),
     )
     return {
         "date": today.isoformat(),

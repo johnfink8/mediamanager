@@ -11,12 +11,22 @@ from indexer_utils.judge.web import WebError
 FACTS: Dict[str, Any] = {"title": "Obsession", "year": "2026", "tmdb_votes": 0}
 
 
-def _wiki(monkeypatch: Any, pages: Dict[str, str]) -> List[str]:
-    """Serve ``pages`` (article title -> extract); anything else is missing."""
+def _wiki(
+    monkeypatch: Any, pages: Dict[str, str], sitelinks: Dict[str, str] = {}
+) -> List[str]:
+    """Serve ``pages`` (article title -> extract) and Wikidata's ``sitelinks``
+    (id -> enwiki title); anything else is missing."""
     asked: List[str] = []
     real = httpx.AsyncClient
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.wikidata.org":
+            qid = request.url.params["ids"]
+            asked.append(qid)
+            links = {"enwiki": {"title": sitelinks[qid]}} if qid in sitelinks else {}
+            return httpx.Response(
+                200, json={"entities": {qid: {"id": qid, "sitelinks": links}}}
+            )
         title = request.url.params["titles"]
         asked.append(title)
         page = (
@@ -58,6 +68,30 @@ async def test_unpinned_article_within_a_year_is_accepted(monkeypatch: Any) -> N
     )
     out = await buzz.wikipedia("Obsession", "2026", "mv")
     assert out["article"] == "Obsession (film)"
+
+
+async def test_wikidata_link_finds_an_undisambiguated_article(
+    monkeypatch: Any,
+) -> None:
+    asked = _wiki(
+        monkeypatch,
+        {"The Boroughs": "The Boroughs is an American science fiction series."},
+        sitelinks={"Q131538168": "The Boroughs"},
+    )
+    out = await buzz.wikipedia("The Boroughs", "2026", "tv", "Q131538168")
+    assert out["article"] == "The Boroughs"
+    assert asked == ["Q131538168", "The Boroughs"]
+
+
+async def test_no_enwiki_link_falls_back_to_guessed_titles(monkeypatch: Any) -> None:
+    asked = _wiki(
+        monkeypatch,
+        {"Gordon (2026 TV series)": "Gordon is a Spanish crime drama."},
+        sitelinks={},
+    )
+    out = await buzz.wikipedia("Gordon", "2026", "tv", "Q141805540")
+    assert out["article"] == "Gordon (2026 TV series)"
+    assert asked[0] == "Q141805540"
 
 
 async def test_failed_web_search_fails_the_buzz(monkeypatch: Any) -> None:

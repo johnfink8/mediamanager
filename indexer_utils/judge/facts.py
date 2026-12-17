@@ -49,6 +49,7 @@ def build_facts(item_type: str, d: Dict[str, Any]) -> Dict[str, Any]:
         "cast": cast,
         "tmdb_rating": d.get("vote_average"),
         "tmdb_votes": d.get("vote_count"),
+        "wikidata_id": (d.get("external_ids") or {}).get("wikidata_id") or "",
     }
     if item_type == "mv":
         collection = d.get("belongs_to_collection") or {}
