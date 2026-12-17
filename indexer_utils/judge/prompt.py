@@ -116,7 +116,7 @@ def buzz_block(b: Dict[str, Any]) -> str:
     lines.append(f"Ratings: {'; '.join(b['ratings']) or 'none yet'}")
     w = b["wikipedia"]
     if "lead" in w:
-        lines.append(f"Wikipedia: {w['lead'][:600]}")
+        lines.append(f"Wikipedia ({w['article']}): {w['lead'][:600]}")
         if w["reception"]:
             lines.append(
                 f"Wikipedia reception/release section: {w['reception'][:1200]}"

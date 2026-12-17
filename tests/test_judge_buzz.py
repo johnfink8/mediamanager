@@ -1,6 +1,6 @@
 """Buzz: a failed web search fails the buzz; Wikipedia must be this title's article."""
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 
 import httpx
 import pytest
@@ -12,10 +12,14 @@ FACTS: Dict[str, Any] = {"title": "Obsession", "year": "2026", "tmdb_votes": 0}
 
 
 def _wiki(
-    monkeypatch: Any, pages: Dict[str, str], sitelinks: Dict[str, str] = {}
+    monkeypatch: Any,
+    pages: Dict[str, str],
+    sitelinks: Mapping[str, str] = {},
+    redirects: Mapping[str, str] = {},
 ) -> List[str]:
-    """Serve ``pages`` (article title -> extract) and Wikidata's ``sitelinks``
-    (id -> enwiki title); anything else is missing."""
+    """Serve ``pages`` (article title -> extract), Wikidata's ``sitelinks``
+    (id -> enwiki title, or ``"ERROR"`` for an error body) and ``redirects``
+    (title -> target); anything else is missing."""
     asked: List[str] = []
     real = httpx.AsyncClient
 
@@ -23,12 +27,15 @@ def _wiki(
         if request.url.host == "www.wikidata.org":
             qid = request.url.params["ids"]
             asked.append(qid)
+            if sitelinks.get(qid) == "ERROR":
+                return httpx.Response(200, json={"error": {"code": "maxlag"}})
             links = {"enwiki": {"title": sitelinks[qid]}} if qid in sitelinks else {}
             return httpx.Response(
                 200, json={"entities": {qid: {"id": qid, "sitelinks": links}}}
             )
         title = request.url.params["titles"]
         asked.append(title)
+        title = redirects.get(title, title)
         page = (
             {"title": title, "extract": pages[title]}
             if title in pages
@@ -75,12 +82,40 @@ async def test_wikidata_link_finds_an_undisambiguated_article(
 ) -> None:
     asked = _wiki(
         monkeypatch,
-        {"The Boroughs": "The Boroughs is an American science fiction series."},
+        {"The Boroughs": "The Boroughs is a 2026 American science fiction series."},
         sitelinks={"Q131538168": "The Boroughs"},
     )
     out = await buzz.wikipedia("The Boroughs", "2026", "tv", "Q131538168")
     assert out["article"] == "The Boroughs"
     assert asked == ["Q131538168", "The Boroughs"]
+
+
+async def test_wikidata_link_to_another_year_is_not_used(monkeypatch: Any) -> None:
+    _wiki(
+        monkeypatch,
+        {"Obsession (film)": "Obsession is a 1976 thriller by Brian De Palma."},
+        sitelinks={"Q1": "Obsession (film)"},
+    )
+    out = await buzz.wikipedia("Obsession", "2026", "mv", "Q1")
+    assert out == {"note": "no Wikipedia article found for this title"}
+
+
+async def test_wikidata_link_that_redirects_is_not_used(monkeypatch: Any) -> None:
+    asked = _wiki(
+        monkeypatch,
+        {"Shogun (novel)": "Shogun is a 1975 novel; a 2026 series adapts it."},
+        sitelinks={"Q2": "Shogun (2026 TV series)"},
+        redirects={"Shogun (2026 TV series)": "Shogun (novel)"},
+    )
+    out = await buzz.wikipedia("Shogun", "2026", "tv", "Q2")
+    assert out == {"note": "no Wikipedia article found for this title"}
+    assert asked[:2] == ["Q2", "Shogun (2026 TV series)"]
+
+
+async def test_wikidata_error_body_is_a_failed_lookup(monkeypatch: Any) -> None:
+    _wiki(monkeypatch, {}, sitelinks={"Q3": "ERROR"})
+    out = await buzz.wikipedia("Gordon", "2026", "tv", "Q3")
+    assert out == {"error": "ValueError: Wikidata Q3: maxlag"}
 
 
 async def test_no_enwiki_link_falls_back_to_guessed_titles(monkeypatch: Any) -> None:

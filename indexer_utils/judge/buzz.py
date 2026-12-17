@@ -62,14 +62,13 @@ class BuzzError(RuntimeError):
     pass
 
 
-def _wiki_titles(title: str, year: str, item_type: str) -> List[Tuple[str, bool]]:
-    """Article titles to try, each flagged with whether its name pins the year."""
+def _wiki_titles(title: str, year: str, item_type: str) -> List[str]:
     if item_type == "mv":
-        return [(f"{title} ({year} film)", True), (f"{title} (film)", False)]
+        return [f"{title} ({year} film)", f"{title} (film)"]
     return [
-        (f"{title} ({year} TV series)", True),
-        (f"{title} (TV series)", False),
-        (f"{title} (miniseries)", False),
+        f"{title} ({year} TV series)",
+        f"{title} (TV series)",
+        f"{title} (miniseries)",
     ]
 
 
@@ -89,7 +88,11 @@ async def _enwiki_title(client: AsyncClient, wikidata_id: str) -> Optional[str]:
         "sitefilter": "enwiki", "format": "json",
     })  # fmt: skip
     resp.raise_for_status()
-    entity = (resp.json().get("entities") or {}).get(wikidata_id) or {}
+    body = resp.json()
+    if "error" in body:
+        # Wikidata reports bad ids and throttling as HTTP 200 with an error body.
+        raise ValueError(f"Wikidata {wikidata_id}: {body['error'].get('code')}")
+    entity = (body.get("entities") or {}).get(wikidata_id) or {}
     title = ((entity.get("sitelinks") or {}).get("enwiki") or {}).get("title")
     return str(title) if title else None
 
@@ -109,11 +112,29 @@ async def _article_text(client: AsyncClient, article: str) -> Optional[Tuple[str
     return str(page.get("title") or article), text
 
 
+def _lead(text: str) -> str:
+    return text.split("\n==", 1)[0].strip()[:700]
+
+
+def _misfit(asked: str, found: Tuple[str, str], year: str) -> Optional[str]:
+    """Why the article ``asked`` for, resolved to ``found``, isn't this
+    title's, or None when it is. A redirect counts only when it lands on an
+    article named for the year: adaptations' titles often redirect into the
+    source novel's or franchise's article, whose lead names many years."""
+    resolved, text = found
+    named = f"({year}" in resolved
+    if resolved != asked:
+        return None if named else f"redirects to {resolved!r}"
+    if named or _mentions_year(_lead(text), year):
+        return None
+    return f"doesn't name {year}"
+
+
 def _summary(article: str, text: str) -> Dict[str, Any]:
     m = _SECTION.search(text)
     return {
         "article": article,
-        "lead": text.split("\n==", 1)[0].strip()[:700],
+        "lead": _lead(text),
         "reception": text[m.start() : m.start() + 1500].strip() if m else "",
     }
 
@@ -122,20 +143,23 @@ async def wikipedia(
     title: str, year: str, item_type: str, wikidata_id: str = ""
 ) -> Dict[str, Any]:
     """The title's article: the one Wikidata links when TMDB gives its id,
-    else the first disambiguated title that exists and fits the year."""
+    else the first disambiguated title that exists. Either must fit the year
+    (``_misfit``): TMDB's Wikidata ids are crowd-edited, and a remake's guessed
+    title is often the original's article."""
     try:
         async with AsyncClient(timeout=20.0, headers=WIKI_UA) as client:
             linked = await _enwiki_title(client, wikidata_id) if wikidata_id else None
             if linked:
                 found = await _article_text(client, linked)
-                if found:
+                why = _misfit(linked, found, year) if found else "is missing"
+                if found and not why:
                     return _summary(*found)
-            for candidate, pinned in _wiki_titles(title, year, item_type):
+                logger.warning(
+                    "buzz: %r's Wikidata link %r %s; not using it", title, linked, why
+                )
+            for candidate in _wiki_titles(title, year, item_type):
                 found = await _article_text(client, candidate)
-                if not found:
-                    continue
-                lead = found[1].split("\n==", 1)[0]
-                if pinned or _mentions_year(lead[:700], year):
+                if found and not _misfit(candidate, found, year):
                     return _summary(*found)
     except (HTTPError, ValueError) as exc:
         logger.warning("buzz: Wikipedia lookup for %r failed: %s", title, exc)

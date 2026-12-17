@@ -108,6 +108,7 @@ def test_buzz_block_with_coverage() -> None:
             },
             "ratings": ["IMDb 7.1 (900 votes)"],
             "wikipedia": {
+                "article": "Heat (1995 film)",
                 "lead": "Heat is a film.",
                 "reception": "== Reception ==\nGood.",
             },
@@ -118,6 +119,7 @@ def test_buzz_block_with_coverage() -> None:
     )
     assert "- undated variety.com: Review" in text
     assert "Ratings: IMDb 7.1 (900 votes)" in text
+    assert "Wikipedia (Heat (1995 film)): Heat is a film." in text
     assert "Wikipedia reception/release section: == Reception ==\nGood." in text
     assert "Article https://variety.com/r: A taut thriller." in text
 
