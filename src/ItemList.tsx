@@ -1,6 +1,6 @@
 import React, { FC, useEffect, useState } from "react";
 
-import { assessment, sections, section } from "./curation";
+import { assessment, bulkEligible, sections, section } from "./curation";
 import ItemDetail from "./ItemDetail";
 import { MenuItemType } from "./types";
 import {
@@ -139,9 +139,7 @@ const ItemList: FC<{
         return () => window.clearInterval(timer);
     }, [awaitingCopy, environment, menuItem.typeName]);
 
-    const bulkItems = items.filter((item) =>
-        ["Recommended", "Explore", "Probably pass"].includes(section(item))
-    );
+    const bulkItems = items.filter(bulkEligible);
     const isMovies = menuItem.typeName === "mv";
     const sectionLabel = isMovies ? "movies" : "shows";
 

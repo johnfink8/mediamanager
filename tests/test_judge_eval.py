@@ -8,15 +8,17 @@ import pytest
 from evals.report import report
 from evals.run import run
 from indexer_utils.judge import verdict
-from indexer_utils.judge.verdict import Strategy, judge_messages
+from indexer_utils.judge.verdict import Judgement, Strategy, judge_messages
 
 
 def test_judge_shares_only_verdict_fields_and_keeps_control_blind() -> None:
-    a = dict(
+    a: Judgement = dict(
+        elapsed_s=1.0,
+        usage={"secret": 1},
+        attempts=[],
         verdict="lean_add",
         reason="Specific precedent",
         evidence=["people"],
-        usage={"secret": 1},
     )
     first = judge_messages("system", "evidence")
     assert first == [
@@ -40,7 +42,7 @@ class Client:
 
     async def create(self, **kwargs: Any) -> Any:
         self.calls.append(kwargs)
-        # Exhaust the first independent call. Only B can run without A.
+        # Only B can run without A.
         text = (
             "bad"
             if len(self.calls) <= verdict.ATTEMPTS
@@ -77,7 +79,16 @@ async def test_failed_initial_is_resumed_and_paired_before_grading(
     folder = tmp_path / "run"
 
     async def replay() -> None:
-        await run(tmp_path, folder, 1, 0, 11, 1, "arrival", False)
+        await run(
+            tmp_path,
+            folder,
+            workers=1,
+            limit=0,
+            seed=11,
+            repeats=1,
+            cohort="arrival",
+            production=False,
+        )
 
     with pytest.raises(SystemExit, match="Incomplete"):
         await replay()
@@ -98,10 +109,20 @@ async def test_failed_initial_is_resumed_and_paired_before_grading(
     assert "outside its broad screen" in str(client.calls[3])
     report(tmp_path, folder)
     results = json.loads((folder / "summary.json").read_text())["results"]
-    assert [r["tokens"] for r in results] == [5, 5, 10, 10]
+    assert [r["tokens"] for r in results] == [20, 5, 25, 25]
+    assert results[0]["failed_attempts"] == 3
     assert all(r["worthwhile"] == 1 and r["recall"] == 1 for r in results)
     with pytest.raises(ValueError, match="configuration"):
-        await run(tmp_path, folder, 1, 0, 11, 1, "arrival", True)
+        await run(
+            tmp_path,
+            folder,
+            workers=1,
+            limit=0,
+            seed=11,
+            repeats=1,
+            cohort="arrival",
+            production=True,
+        )
 
 
 def test_freeze_separates_labels_and_rejects_future_history(tmp_path: Path) -> None:
@@ -111,18 +132,43 @@ def test_freeze_separates_labels_and_rejects_future_history(tmp_path: Path) -> N
 
     folder = tmp_path / "frozen"
     (tmp_path / "fit.json").write_text(
-        json.dumps(dict(valid_pos=146, models={"cast": {"cuts": {"98": 0.5}}}))
+        json.dumps(
+            dict(valid_pos=146, models={"cast": {"cuts": {"98": 0.5, "95": 0.7}}})
+        )
     )
     np.savez(
         tmp_path / "scores.npz",
-        keys=["old"] * 6661 + ["tt1", "tt2"],
-        years=[2024] * 6661 + [2025, 2025],
-        cast=[1] * 6663,
+        keys=["old"] * 6661 + ["tt1", "tt2", "tt3"],
+        years=[2024] * 6661 + [2025, 2025, 2027],
+        cast=[1] * 6664,
     )
+    (tmp_path / "movies.csv").write_text(
+        "imdb,plex_added\ntt1,1234567890\ntt2,\ntt3,1577836800\ntt4,1790000000\n"
+    )
+    (tmp_path / "tmdb_map.json").write_text(
+        json.dumps({f"mv:tt{i}": {"tmdb_id": i} for i in range(1, 5)})
+    )
+    (tmp_path / "tmdb").mkdir()
+    for i in range(1, 5):
+        (tmp_path / "tmdb" / f"mv_{i}.json").write_text(
+            json.dumps(
+                dict(
+                    id=i,
+                    imdb_id=f"tt{i}",
+                    title=f"film{i}",
+                    vote_average=9,
+                    overview="later consensus",
+                    genres=[{"name": "Drama"}],
+                    release_date="2027-01-01" if i == 2 else "2020-01-01",
+                )
+            )
+        )
+    replay = tmp_path / "verdicts"
+    replay.mkdir()
     (tmp_path / "queue.csv").write_text("imdb,shown,judged_at\n")
     prompts = tmp_path / "production.jsonl"
     prompts.write_text("")
-    for i in [1, 2]:
+    for i in [1, 2, 3]:
         row = dict(
             key=f"mv:tt{i}",
             actual="added",
@@ -131,9 +177,114 @@ def test_freeze_separates_labels_and_rejects_future_history(tmp_path: Path) -> N
             prompt="BASE RATE\nITEM\nTitle: Movie"
             + ("\noffered 2026-02-23" if i == 2 else ""),
         )
-        (tmp_path / f"mv{i}.json").write_text(json.dumps(row))
-    prepare(folder, tmp_path, tmp_path, tmp_path, prompts)
-    frozen = (folder / "inputs.json").read_text()
-    assert list(json.loads(frozen)) == ["tt1"]
-    assert "secret" not in frozen and "added" not in frozen
-    assert json.loads((folder / "outcomes.json").read_text()) == {"tt1": True}
+        (replay / f"mv{i}.json").write_text(json.dumps(row))
+    prepare(folder, replay, tmp_path, tmp_path, prompts)
+    cases = json.loads((folder / "inputs.json").read_text())
+    assert "tt3" not in cases
+    assert (
+        json.loads((folder / "coverage.json").read_text())["reconstructed_future_score"]
+        == 1
+    )
+    assert cases["tt2"]["group"] == "exploratory"
+    assert cases["tt1"]["group"] == "reconstructed"
+    prompt = cases["tt1"]["prompt"]
+    assert prompt.count("film1") == 1
+    assert "film3" in prompt
+    for value in ("film4", "film2", "secret", "later consensus", "Movie"):
+        assert value not in prompt
+    assert json.loads((folder / "sources.json").read_text()) == {
+        "tt1": {"tt3": "2020-01-01"}
+    }
+    assert json.loads((folder / "outcomes.json").read_text()) == {
+        "tt1": True,
+        "tt2": True,
+    }
+
+
+async def test_policy_replay_shares_selective_review_and_counts_missing_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from indexer_utils.judge import editor
+
+    client = Client()
+    responses = iter(
+        [
+            "invalid",
+            '{"verdict":"lean_skip","reason":"uncertain"}',
+            '{"verdict":"add","reason":"compelling"}',
+            '{"reason":"Try this one."}',
+        ]
+    )
+
+    async def create(**kwargs: Any) -> Any:
+        text = next(responses)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+            usage=None
+            if text == "invalid"
+            else SimpleNamespace(model_dump=lambda: {"total_tokens": 10}),
+        )
+
+    client.chat.completions.create = create
+    for module in (verdict, editor):
+        monkeypatch.setattr(module, "AsyncOpenAI", lambda **kwargs: client)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    folder = tmp_path / "policy"
+    inputs = {
+        f"tt{i}": dict(
+            day="2026-01-01",
+            group="arrival",
+            inside=True,
+            eligible=i == 1,
+            prompt="BASE RATE\nITEM\nTitle: Movie\n\nMOST SIMILAR",
+        )
+        for i in (1, 2)
+    }
+    (tmp_path / "inputs.json").write_text(json.dumps(inputs))
+    (tmp_path / "outcomes.json").write_text('{"tt1":true,"tt2":true}')
+
+    async def capture() -> None:
+        await run(
+            tmp_path,
+            folder,
+            workers=1,
+            limit=0,
+            seed=1,
+            repeats=1,
+            cohort="arrival",
+            production=True,
+        )
+
+    await capture()
+    await capture()
+    report(tmp_path, folder)
+    summary = json.loads((folder / "summary.json").read_text())
+    assert summary["recall"] == 0.5 and summary["precision"] == 1
+    assert summary["screened_adds"] == ["tt2"]
+    assert summary["recovered_adds"] == 1
+    cost = summary["cost"]
+    assert cost["judgment"]["tokens"] is None
+    assert cost["judgment"]["missing_usage"] == cost["judgment"]["retries"] == 1
+    assert cost["review"]["tokens"] == cost["editor"]["tokens"] == 10
+    path = folder / "tt1-0-A.json"
+    path.write_text(path.read_text().replace("lean_skip", "unknown"))
+    with pytest.raises(ValueError, match="bad verdict"):
+        await capture()
+    with pytest.raises(ValueError, match="bad verdict"):
+        report(tmp_path, folder)
+
+
+def test_invalid_flags_and_legacy_telemetry(tmp_path: Path) -> None:
+    from evals.results import Cost, read_cases
+
+    with pytest.raises(ValueError, match="screen flags"):
+        read_cases(b'{"tt1":{"inside":true,"eligible":"false"}}')
+    path = tmp_path / "tt1-0-A.json"
+    path.write_text('{"attempts":[{"seconds":3,"tokens":"10","failed":false}]}')
+    (tmp_path / "tt1-0-A-1.error").write_text('{"error":"unmeasured"}')
+    cost = Cost()
+    cost.collect(path)
+    totals = cost.summary()
+    assert totals["known_attempts"] == 1 and totals["known_seconds"] == 3
+    assert totals["tokens"] is totals["seconds"] is totals["attempts"] is None

@@ -14,8 +14,8 @@ from .judge.buzz import BuzzError, research_buzz
 from .judge.evidence import PoolItem, gather_evidence
 from .judge.facts import FactsError, afetch_facts, embed_text
 from .judge.prompt import build_prompt
+from .judge.verdict import GOAL, SCORES, JudgeError, call_judge, next_stage, recommended
 from .judge.verdict import MODEL as OPENAI_MODEL
-from .judge.verdict import PROMPTS, SCORES, JudgeError, Strategy, call_judge
 from .log import item_context
 from .models import IgnoreItem
 from .radarr_utils import radarr_query
@@ -237,27 +237,30 @@ async def _judge(
         ev = await gather_evidence(session, item_type, uid, facts, vec)
     system, user = build_prompt(item_type, release, facts, ev, buzz)
     if item_type == "mv":
-        system += "\n" + (PROMPTS / "curation_goal.md").read_text()
+        system += "\n" + GOAL
     try:
         verdict = await call_judge(system, user)
     except JudgeError as exc:
-        return _failed("judge", "judge_failed", str(exc))
+        return {**_failed("judge", "judge_failed", str(exc)), "attempts": exc.attempts}
 
     initial = None
-    if item_type == "mv" and verdict["verdict"] == "lean_skip":
+    review = next_stage(True, verdict) if item_type == "mv" else None
+    if review is not None:
         initial = verdict
         try:
-            verdict = await call_judge(
-                system, user, strategy=Strategy.SELF_REVIEW, initial=initial
-            )
+            verdict = await call_judge(system, user, strategy=review, initial=initial)
         except JudgeError as exc:
-            return _failed("judge", "review_failed", str(exc))
+            return {
+                **_failed("judge", "review_failed", str(exc)),
+                "initial": initial,
+                "attempts": exc.attempts,
+            }
     return {
         "annotation_id": uuid4().hex,
         "initial": initial,
         "model": OPENAI_MODEL,
         "verdict": verdict["verdict"],
-        "value": verdict["verdict"] in ("add", "lean_add"),
+        "value": recommended(verdict["verdict"]),
         "score": SCORES[verdict["verdict"]],
         "reason": verdict["reason"],
         "evidence": verdict["evidence"],
@@ -279,6 +282,7 @@ async def _judge(
         "prompt": user,
         "elapsed_s": verdict["elapsed_s"] + (initial["elapsed_s"] if initial else 0),
         "usage": verdict["usage"],
+        "attempts": verdict.get("attempts", []),
         "judged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "failure": None,
         "failed": False,

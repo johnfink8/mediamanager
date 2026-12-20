@@ -8,6 +8,7 @@ from strawberry.relay import GlobalID
 
 from indexer_utils import schema, vid_utils
 from indexer_utils.judge import editor, screen, train
+from indexer_utils.judge.usage import Usage
 from indexer_utils.models import IgnoreItem
 from indexer_utils.repairs import find_broken_pending
 from indexer_utils.session import db_session
@@ -91,7 +92,8 @@ async def test_editor_never_replaces_decisions_or_verdicts(
         attributes={"ai": ai},
     )
 
-    async def write(kind: str, attrs: dict[str, Any]) -> str:
+    async def write(kind: str, attrs: dict[str, Any], usage: Usage) -> str:
+        usage.attempts.append(dict(seconds=1.0, tokens=4, failed=action == "retry"))
         if action == "retry":
             raise TimeoutError()
         if action in ("superseded", "decided"):
@@ -114,5 +116,83 @@ async def test_editor_never_replaces_decisions_or_verdicts(
         assert result["verdict"] == "lean_add" and result["reason"] == "original"
         assert ("editorial" in result) == (action == "publish")
         assert ("editor_retry_at" in result) == (action == "retry")
+        assert ("editor_attempts" in result) == (action in ("retry", "publish"))
         assert row.ignore == (action == "decided")
         assert result["annotation_id"] == ("v2" if action == "superseded" else "v1")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, True),
+        ("true", True),
+        (False, False),
+        ("false", False),
+        ("maybe", None),
+        (None, None),
+        (1, None),
+        (0, None),
+    ],
+)
+async def test_bulk_follows_displayed_assessment(
+    value: object, expected: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    added: list[str] = []
+    monkeypatch.setattr(schema, "addMovie", added.append)
+    await IgnoreItem.create(
+        item_type="mv",
+        uid="tt1",
+        title="test",
+        shown=True,
+        ignore=False,
+        attributes={"ai": {"value": value}},
+    )
+    async with db_session() as session:
+        row = await session.get(IgnoreItem, 1)
+        assert row
+        attr = schema.IgnoreItemType.from_sqlalchemy(row).attributes[0]
+        assert isinstance(attr.details, dict) and attr.details["value"] is expected
+    result = await schema.schema.execute(
+        """mutation Bulk($input: AcceptAllRecommendedInput!) {
+            acceptAllRecommended(data: $input) { addedCount ignoredCount }
+        }""",
+        variable_values={
+            "input": {"ids": [str(GlobalID("IgnoreItem", "1"))], "itemType": "mv"}
+        },
+    )
+    assert not result.errors
+    assert result.data == {
+        "acceptAllRecommended": {
+            "addedCount": int(expected is True),
+            "ignoredCount": int(expected is False),
+        }
+    }
+    assert added == (["tt1"] if expected else [])
+    async with db_session() as session:
+        row = await session.get(IgnoreItem, 1)
+        assert (
+            row
+            and row.ignore == (expected is not None)
+            and row.added == (expected is True)
+        )
+
+
+def test_parent_cleans_training_workspace_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from indexer_utils import jobs
+
+    index = tmp_path / "screen.sqlite"
+    index.write_text("previous")
+    monkeypatch.setattr(screen, "INDEX", index)
+
+    def timeout(argv: list[str], **kwargs: Any) -> None:
+        (Path(argv[-1]) / "partial").write_text("data")
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(subprocess.TimeoutExpired):
+        jobs.refresh_movie_screen()
+    assert list(tmp_path.iterdir()) == [index] and index.read_text() == "previous"

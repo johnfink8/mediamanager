@@ -71,14 +71,12 @@ const AIBlock: React.FC<{
     const ai = assessment(item);
     const link = itemLink(item);
     if (!ai) return null;
-    const failed = Boolean(ai.failed || ai.failure);
+    const failed = ai.failed;
     const screened = ai.screened_out === true;
-    const memo = String(ai.reason ?? ai.ai_reason ?? "");
-    const note = typeof ai.editorial === "string" ? ai.editorial : null;
-    const initial = ai.initial as Record<string, unknown> | undefined;
-    const synopsisFailure = ai.synopsis_failure as
-        | Record<string, unknown>
-        | undefined;
+    const memo = ai.reason;
+    const note = ai.editorial;
+    const initial = ai.initial;
+    const synopsisFailure = ai.synopsis_failure;
     return (
         <div className="ai-prominent">
             <div className="ai-text-label">{recommendation(ai)}</div>

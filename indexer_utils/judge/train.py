@@ -8,7 +8,7 @@ import itertools
 import logging
 import math
 import sqlite3
-import tempfile
+import sys
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
@@ -33,17 +33,22 @@ Movie = tuple[int, str, str, str, str, str]
 async def acquisitions() -> dict[str, int]:
     async with db_session() as session:
         rows = await session.execute(
-            select(IgnoreItem.uid, IgnoreItem.attributes["addedAt"].astext).where(
+            select(IgnoreItem.uid, IgnoreItem.attributes["addedAt"].astext)
+            .order_by(IgnoreItem.id)
+            .where(
                 IgnoreItem.item_type == "mv",
                 IgnoreItem.added.is_(True),
                 IgnoreItem.attributes.has_key("addedAt"),
             )
         )
-        return {
-            uid.lower(): datetime.fromtimestamp(int(ts), timezone.utc).year
-            for uid, ts in rows
-            if ts and ts.isdigit()
-        }
+        # Match the Plex scanner's lowest-id canonical row for duplicate UIDs.
+        owned: dict[str, int] = {}
+        for uid, ts in rows:
+            if ts and ts.isdigit() and int(ts) > 0:
+                owned.setdefault(
+                    uid.lower(), datetime.fromtimestamp(int(ts), timezone.utc).year
+                )
+        return owned
 
 
 def records(root: Path, name: str) -> Iterator[list[str]]:
@@ -163,28 +168,25 @@ def build(root: Path, owned: dict[str, int], dest: Path) -> None:
     )
 
 
-def refresh() -> None:
+def refresh(root: Path) -> None:
     owned = asyncio.run(acquisitions())
     if not owned:
         raise ValueError("Run Plex scan before training")
-    INDEX.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=INDEX.parent) as tmp:
-        root = Path(tmp)
-        for name in ("basics", "principals", "crew"):
-            path = root / f"title.{name}.tsv.gz"
-            with requests.get(
-                f"https://datasets.imdbws.com/{path.name}",
-                stream=True,
-                timeout=(15, 120),
-            ) as response:
-                response.raise_for_status()
-                with path.open("wb") as f:
-                    for chunk in response.iter_content(1024 * 1024):
-                        f.write(chunk)
-        dest = root / "screen.sqlite"
-        build(root, owned, dest)
-        dest.replace(INDEX)
+    for name in ("basics", "principals", "crew"):
+        path = root / f"title.{name}.tsv.gz"
+        with requests.get(
+            f"https://datasets.imdbws.com/{path.name}",
+            stream=True,
+            timeout=(15, 120),
+        ) as response:
+            response.raise_for_status()
+            with path.open("wb") as f:
+                for chunk in response.iter_content(1024 * 1024):
+                    f.write(chunk)
+    dest = root / "screen.sqlite"
+    build(root, owned, dest)
+    dest.replace(INDEX)
 
 
 if __name__ == "__main__":
-    refresh()
+    refresh(Path(sys.argv[1]))

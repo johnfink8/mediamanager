@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional, TypedDict
 
 from decouple import config
 from openai import AsyncOpenAI, OpenAIError
 from openai.types.chat import ChatCompletionMessageParam
+
+from .usage import Attempt, Usage
 
 MODEL = config("OPENAI_MODEL", default="qwen3.8")
 VERDICTS = ("add", "lean_add", "lean_skip", "skip")
@@ -22,15 +23,34 @@ ATTEMPTS = 3
 
 
 class JudgeError(RuntimeError):
-    pass
+    def __init__(self, message: str, attempts: list[Attempt] | None = None) -> None:
+        super().__init__(message)
+        self.attempts = attempts or []
 
 
-def parse_verdict(content: str) -> Dict[str, Any]:
+class Verdict(TypedDict):
+    verdict: str
+    reason: str
+    evidence: list[str]
+
+
+class Judgement(Verdict):
+    elapsed_s: float
+    usage: dict[str, int] | None
+    attempts: list[Attempt]
+
+
+def parse_verdict(content: str) -> Verdict:
     text = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
     m = re.search(r"\{.*\}", text, re.S)
     if not m:
         raise ValueError(f"no JSON object in reply: {text[:200]!r}")
-    obj = json.loads(m.group(0))
+    return validate_verdict(json.loads(m.group(0)))
+
+
+def validate_verdict(obj: object) -> Verdict:
+    if not isinstance(obj, dict):
+        raise ValueError("Expected a verdict object")
     if obj.get("verdict") not in VERDICTS:
         raise ValueError(f"bad verdict {obj.get('verdict')!r}")
     if not isinstance(obj.get("reason"), str) or not obj["reason"].strip():
@@ -66,7 +86,7 @@ def judge_messages(
     user: str,
     strategy: Strategy = Strategy.INDEPENDENT,
     within_screen: Optional[bool] = None,
-    initial: Optional[Dict[str, Any]] = None,
+    initial: Optional[Verdict] = None,
 ) -> List[ChatCompletionMessageParam]:
     if strategy in (Strategy.INFORMED, Strategy.RECONSIDER):
         if within_screen is None:
@@ -83,7 +103,11 @@ def judge_messages(
     if strategy.needs_initial:
         if initial is None:
             raise ValueError("Missing initial verdict")
-        answer = {field: initial[field] for field in ("verdict", "reason", "evidence")}
+        answer = Verdict(
+            verdict=initial["verdict"],
+            reason=initial["reason"],
+            evidence=initial["evidence"],
+        )
         messages.append({"role": "assistant", "content": json.dumps(answer)})
         messages.append({"role": "user", "content": card + REVIEW})
     return messages
@@ -95,31 +119,55 @@ async def call_judge(
     *,
     strategy: Strategy = Strategy.INDEPENDENT,
     within_screen: Optional[bool] = None,
-    initial: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    initial: Optional[Verdict] = None,
+) -> Judgement:
     """The parsed verdict plus timing and token usage. Raises ``JudgeError``
     with every attempt's error once ``ATTEMPTS`` replies failed."""
     messages = judge_messages(system, user, strategy, within_screen, initial)
     errors: List[str] = []
+    usage = Usage()
     async with AsyncOpenAI(
         api_key=config("OPENAI_API_KEY"),
         base_url=config("OPENAI_BASE_URL", default=None),
         timeout=600,
+        max_retries=0,
     ) as client:
         for _ in range(ATTEMPTS):
-            started = time.monotonic()
             try:
-                resp = await client.chat.completions.create(
-                    model=MODEL,
-                    messages=messages,
-                    temperature=0.3,
-                    max_tokens=8000,
-                )
-                verdict = parse_verdict(resp.choices[0].message.content or "")
+                with usage.measure():
+                    resp = await client.chat.completions.create(
+                        model=MODEL,
+                        messages=messages,
+                        temperature=0.3,
+                        max_tokens=8000,
+                    )
+                    usage.record(resp.usage)
+                    verdict = parse_verdict(resp.choices[0].message.content or "")
             except (OpenAIError, ValueError, IndexError) as exc:
                 errors.append(f"{type(exc).__name__}: {exc}"[:300])
                 continue
-            verdict["elapsed_s"] = round(time.monotonic() - started, 1)
-            verdict["usage"] = resp.usage.model_dump() if resp.usage else None
-            return verdict
-    raise JudgeError(" | ".join(errors))
+            return Judgement(
+                **verdict,
+                elapsed_s=sum(a["seconds"] for a in usage.attempts),
+                usage=usage.total(),
+                attempts=usage.attempts,
+            )
+    raise JudgeError(" | ".join(errors), usage.attempts)
+
+
+GOAL = (PROMPTS / "curation_goal.md").read_text()
+
+
+def recommended(verdict: str) -> bool:
+    return verdict in ("add", "lean_add")
+
+
+def next_stage(
+    eligible: bool | None, initial: Verdict | None = None
+) -> Strategy | None:
+    """An unavailable screen leaves judgment to the LLM. Never expose its score."""
+    if eligible is False:
+        return None
+    if initial is None:
+        return Strategy.INDEPENDENT
+    return Strategy.SELF_REVIEW if initial["verdict"] == "lean_skip" else None

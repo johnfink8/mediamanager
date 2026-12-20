@@ -16,42 +16,50 @@ from sqlalchemy import Float, cast, or_, select
 from ..models import IgnoreItem
 from ..session import db_session
 from .prompt import buzz_block, facts_block
+from .usage import Usage
 from .verdict import MODEL, PROMPTS, VERDICTS
 
 logger = logging.getLogger(__name__)
 EDITOR = (PROMPTS / "editor.md").read_text()
 
 
-async def write_copy(kind: str, attrs: dict[str, Any]) -> str:
+async def write_copy(kind: str, attrs: dict[str, Any], usage: Usage) -> str:
     ai = attrs["ai"]
     facts = facts_block(kind, "", attrs["facts"])
     coverage = buzz_block(ai["buzz"])
+    return await compose(ai["verdict"], ai["reason"], facts + "\n" + coverage, usage)
+
+
+async def compose(decision: str, memo: str, source: str, usage: Usage) -> str:
     material = "\n".join(
         line
-        for line in (facts + "\n" + coverage).splitlines()
+        for line in source.splitlines()
         if not line.startswith(("Release name", "Ratings:")) and "failed (" not in line
     )
-    context = json.dumps(
-        dict(decision=ai["verdict"], private_memo=ai["reason"], material=material)
-    )
-    async with AsyncOpenAI(
-        api_key=config("OPENAI_API_KEY"),
-        base_url=config("OPENAI_BASE_URL", default=None),
-        timeout=240,
-        max_retries=0,
-    ) as client:
-        response = await client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                {"role": "system", "content": EDITOR},
-                {"role": "user", "content": context},
-            ],
-            temperature=0.3,
-            max_tokens=8000,
-        )
-    raw = response.choices[0].message.content or ""
-    result = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())
-    prose = result.get("reason")
+    context = json.dumps(dict(decision=decision, private_memo=memo, material=material))
+    with usage.measure():
+        async with AsyncOpenAI(
+            api_key=config("OPENAI_API_KEY"),
+            base_url=config("OPENAI_BASE_URL", default=None),
+            timeout=240,
+            max_retries=0,
+        ) as client:
+            response = await client.chat.completions.create(
+                model=MODEL,
+                messages=[
+                    {"role": "system", "content": EDITOR},
+                    {"role": "user", "content": context},
+                ],
+                temperature=0.3,
+                max_tokens=8000,
+            )
+        usage.record(response.usage)
+        raw = response.choices[0].message.content or ""
+        result = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())
+        return validate_note(result.get("reason"))
+
+
+def validate_note(prose: object) -> str:
     if not isinstance(prose, str) or not prose.strip() or len(prose) > 650:
         raise ValueError("Invalid editorial copy")
     return prose.strip()
@@ -85,8 +93,9 @@ async def publish_pending(limit: int = 6) -> int:
         ).all()
     completed = 0
     for item_id, kind, attrs in rows:
+        usage = Usage()
         try:
-            prose = await write_copy(kind, attrs)
+            prose = await write_copy(kind, attrs, usage)
         except Exception:
             logger.exception("Editorial pass failed for %s", item_id)
             prose = None
@@ -99,6 +108,11 @@ async def publish_pending(limit: int = 6) -> int:
                 "annotation_id"
             ] or current.get("editorial"):
                 continue
+            if usage.attempts:
+                current["editor_attempts"] = [
+                    *current.get("editor_attempts", []),
+                    *usage.attempts,
+                ]
             if prose:
                 current["editorial"] = prose
                 current.pop("editor_retry_at", None)

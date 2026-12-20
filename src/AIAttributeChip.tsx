@@ -1,5 +1,5 @@
 import { recommendation } from "./curation";
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import {
     Chip,
     Dialog,
@@ -60,19 +60,13 @@ const AIAttributeChip: React.FC<AIAttributeChipProps> = ({
         return null;
     }
 
-    const ai = details as Record<string, unknown>;
-    const recommended = useMemo(() => {
-        const val = ai["value"];
-        if (typeof val === "boolean") return val;
-        if (typeof val === "string") return val.toLowerCase() === "true";
-        return undefined;
-    }, [ai]);
-
+    const ai = details;
+    const recommended = typeof ai.value === "boolean" ? ai.value : undefined;
     const score = ai["score"] ?? ai["ai_score"];
     const reason = ai["editorial"] ?? ai["reason"] ?? ai["ai_reason"];
     const similar = (ai["similar_refs"] ?? ai["ai_similar_refs"]) as unknown;
     const failure = ai["failure"] as Record<string, unknown> | null | undefined;
-    const failureMessage = useMemo(() => {
+    const failureMessage = (() => {
         if (!failure || typeof failure !== "object") return null;
         const code =
             typeof failure["code"] === "string" ? ` (${failure["code"]})` : "";
@@ -88,7 +82,7 @@ const AIAttributeChip: React.FC<AIAttributeChipProps> = ({
             return "AI request failed. Please retry.";
         }
         return `${parts.join(": ")}${code}`;
-    }, [failure]);
+    })();
 
     const hasSummary =
         recommended !== undefined ||

@@ -14,9 +14,11 @@ from typing import Any
 
 from decouple import config
 
-from indexer_utils.judge import verdict
+from indexer_utils.judge import editor, usage, verdict
 from indexer_utils.judge.prompt import system_prompt
-from indexer_utils.judge.verdict import MODEL, PROMPTS, JudgeError, Strategy, call_judge
+from indexer_utils.judge.verdict import MODEL, JudgeError, Strategy, call_judge
+
+from .results import read_cases, read_note, read_result
 
 
 def save(path: Path, data: Any) -> None:
@@ -35,19 +37,31 @@ def freeze(folder: Path, settings: dict[str, Any]) -> None:
         save(path, settings)
 
 
-async def compare(folder: Path, uid: str, system: str, user: str, inside: bool) -> bool:
+async def compare(
+    folder: Path,
+    uid: str,
+    system: str,
+    user: str,
+    inside: bool,
+    *,
+    eligible: bool | None = None,
+    production: bool = False,
+) -> bool:
     initial = None
+    final = None
     success = True
     for arm in Strategy:
+        if production and arm != verdict.next_stage(eligible, initial):
+            continue
         if arm.needs_initial and initial is None:
             continue
         path = folder / f"{uid}-{arm.value}.json"
         if path.exists():
-            result = json.loads(path.read_text())
+            result = read_result(path)
         else:
             started = time.time()
             try:
-                result = await call_judge(
+                answer = await call_judge(
                     system,
                     user,
                     strategy=arm,
@@ -57,37 +71,72 @@ async def compare(folder: Path, uid: str, system: str, user: str, inside: bool) 
             except JudgeError as exc:
                 save(
                     folder / f"{uid}-{arm.value}-{time.time_ns()}.error",
-                    dict(error=str(exc), started=started),
+                    dict(error=str(exc), started=started, attempts=exc.attempts),
                 )
+                if production:
+                    return False
                 success = False
                 continue
-            result.update(started=started, wall_seconds=time.time() - started)
-            save(path, result)
+            save(
+                path,
+                dict(**answer, started=started, wall_seconds=time.time() - started),
+            )
+            result = answer
         if arm == Strategy.INDEPENDENT:
             initial = result
+        final = result
+    if production and final is not None:
+        path = folder / f"{uid}-editor.json"
+        if path.exists():
+            read_note(path)
+        else:
+            facts, separator, history = user.split("\nITEM\n", 1)[1].partition(
+                "\n\nMOST SIMILAR"
+            )
+            if not separator:
+                raise ValueError(f"Missing item boundary for {uid}")
+            buzz = history.partition("\nBUZZ AS OF TODAY\n")[2]
+            meter = usage.Usage()
+            try:
+                note = await editor.compose(
+                    final["verdict"], final["reason"], facts + "\n" + buzz, meter
+                )
+            except Exception as exc:
+                save(
+                    folder / f"{uid}-editor-{time.time_ns()}.error",
+                    dict(error=str(exc), attempts=meter.attempts),
+                )
+                return False
+            save(path, dict(note=note, attempts=meter.attempts))
     return success
 
 
 async def run(
     root: Path,
     folder: Path,
+    *,
     workers: int,
     limit: int,
     seed: int,
     repeats: int,
     cohort: str,
     production: bool,
+    original_rubric: bool = False,
 ) -> None:
     if workers < 1 or repeats < 1 or limit < 0:
         raise ValueError("Invalid run size")
     inputs = (root / "inputs.json").read_bytes()
-    cases = json.loads(inputs)
+    cases = read_cases(inputs)
     ids = sorted(k for k, r in cases.items() if r["group"] == cohort)
     random.Random(seed).shuffle(ids)
     ids = ids[: limit or None]
     if not ids or any(not re.fullmatch("tt[0-9]+", k) for k in ids):
         raise ValueError("Invalid sample")
-    goal = "" if production else "\n" + (PROMPTS / "curation_goal.md").read_text()
+    if production and (original_rubric or cohort == "exploratory"):
+        raise ValueError(
+            "Production replay requires verified inputs and the production rubric"
+        )
+    goal = "" if original_rubric else "\n" + verdict.GOAL
     systems = {
         r["day"]: system_prompt(date.fromisoformat(r["day"])) + goal
         for r in cases.values()
@@ -95,10 +144,18 @@ async def run(
     endpoint = os.environ.get("OPENAI_BASE_URL")
     if not endpoint or endpoint != config("OPENAI_BASE_URL"):
         raise ValueError("Set OPENAI_BASE_URL explicitly for private evidence")
-    files = [Path(__file__), Path(verdict.__file__)]
+    files = [
+        Path(__file__).with_name("results.py"),
+        Path(__file__),
+        Path(verdict.__file__),
+        Path(usage.__file__),
+        Path(editor.__file__),
+    ]
     freeze(
         folder,
         dict(
+            production=production,
+            editor=editor.EDITOR,
             ids=ids,
             seed=seed,
             repeats=repeats,
@@ -118,7 +175,13 @@ async def run(
         row = cases[uid]
         async with sem:
             ok = await compare(
-                folder, f"{uid}-{n}", systems[row["day"]], row["prompt"], row["inside"]
+                folder,
+                f"{uid}-{n}",
+                systems[row["day"]],
+                row["prompt"],
+                row["inside"],
+                eligible=row["eligible"] if production else None,
+                production=production,
             )
             print(uid, n, "complete" if ok else "incomplete", flush=True)
             return ok
@@ -135,9 +198,16 @@ if __name__ == "__main__":
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--seed", type=int, default=11)
     parser.add_argument("--repeats", type=int, default=1)
-    parser.add_argument("--cohort", choices=["arrival", "reconstructed"], required=True)
+    parser.add_argument(
+        "--cohort", choices=["arrival", "reconstructed", "exploratory"], required=True
+    )
     parser.add_argument(
         "--production",
+        action="store_true",
+        help="Replay intake, selective review and editorial copy",
+    )
+    parser.add_argument(
+        "--original-rubric",
         action="store_true",
         help="Use original rubric without shared curation goal",
     )

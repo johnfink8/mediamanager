@@ -133,11 +133,17 @@ def refresh_movie_screen() -> None:
     import os
     import subprocess
     import sys
+    import tempfile
+
+    from .judge.screen import INDEX
 
     # Release the full IMDb working set when training finishes.
-    subprocess.run(
-        [sys.executable, "-m", "indexer_utils.judge.train"],
-        env={**os.environ, "OMP_NUM_THREADS": "3"},
-        timeout=3600,
-        check=True,
-    )
+    INDEX.parent.mkdir(parents=True, exist_ok=True)
+    # A killed trainer cannot run its own cleanup.
+    with tempfile.TemporaryDirectory(dir=INDEX.parent) as workspace:
+        subprocess.run(
+            [sys.executable, "-m", "indexer_utils.judge.train", workspace],
+            env={**os.environ, "OMP_NUM_THREADS": "3"},
+            timeout=3600,
+            check=True,
+        )

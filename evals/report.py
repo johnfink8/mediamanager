@@ -8,7 +8,10 @@ import random
 from pathlib import Path
 from typing import Any, Optional
 
-from indexer_utils.judge.verdict import Strategy
+from indexer_utils.judge.verdict import Strategy, recommended
+
+from .policy import policy_report
+from .results import Cost, read_cases, read_result
 
 GRADES = ("definitely", "reasonable", "waste")
 
@@ -40,8 +43,25 @@ def report(root: Path, folder: Path, grades_folder: Optional[Path] = None) -> No
     raw = (root / "inputs.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != manifest["inputs"]:
         raise ValueError("Inputs changed")
-    cases = json.loads(raw)
-    labels = json.loads((root / "outcomes.json").read_text())
+    cases = read_cases(raw)
+    outcomes = (root / "outcomes.json").read_bytes()
+    labels = json.loads(outcomes)
+    if labels.keys() != cases.keys() or not all(
+        isinstance(v, bool) for v in labels.values()
+    ):
+        raise ValueError("Invalid outcomes")
+    digest = hashlib.sha256(outcomes).hexdigest()
+    if manifest.get("production"):
+        coverage = root / "coverage.json"
+        policy_report(
+            folder,
+            manifest,
+            cases,
+            labels,
+            digest,
+            json.loads(coverage.read_text()) if coverage.exists() else None,
+        )
+        return
     ids = manifest["ids"]
     grades = (
         read_grades(grades_folder, sorted(cases), cases)
@@ -57,7 +77,7 @@ def report(root: Path, folder: Path, grades_folder: Optional[Path] = None) -> No
             for arm in Strategy:
                 path = folder / f"{uid}-{n}-{arm.value}.json"
                 if path.exists():
-                    answers[arm.value] = json.loads(path.read_text())
+                    answers[arm.value] = read_result(path)
                 else:
                     missing.append(path.name)
             if len(answers) == len(Strategy):
@@ -66,17 +86,20 @@ def report(root: Path, folder: Path, grades_folder: Optional[Path] = None) -> No
             samples[uid] = runs
     results = []
     for arm in Strategy:
-        picks = hits = adds = changed = tokens = 0
+        picks = hits = adds = changed = 0
         waste = graded = missed = worthwhile = 0
-        seconds = 0.0
+        cost = Cost()
+        for uid in ids:
+            for n in range(manifest["repeats"]):
+                for stage in (
+                    [Strategy.INDEPENDENT, arm] if arm.needs_initial else [arm]
+                ):
+                    cost.collect(folder / f"{uid}-{n}-{stage.value}.json")
         for uid, runs in samples.items():
             votes = set()
             for answers in runs:
                 result = answers[arm.value]
-                for call in [answers["A"], result] if arm.needs_initial else [result]:
-                    seconds += call["wall_seconds"]
-                    tokens += (call["usage"] or {}).get("total_tokens", 0)
-                yes = result["verdict"] in ("add", "lean_add")
+                yes = recommended(result["verdict"])
                 votes.add(yes)
                 adds += labels[uid]
                 picks += yes
@@ -103,8 +126,7 @@ def report(root: Path, folder: Path, grades_folder: Optional[Path] = None) -> No
                 worthwhile=worthwhile,
                 missed_worthwhile=missed,
                 unstable_titles=changed if manifest["repeats"] > 1 else None,
-                mean_seconds=round(seconds / total, 2) if total else None,
-                tokens=tokens,
+                **cost.summary(),
             )
         )
     summary = dict(
@@ -112,15 +134,15 @@ def report(root: Path, folder: Path, grades_folder: Optional[Path] = None) -> No
         requested=len(ids),
         paired=len(samples),
         missing=missing,
-        outcomes_sha256=hashlib.sha256(
-            (root / "outcomes.json").read_bytes()
-        ).hexdigest(),
+        outcomes_sha256=digest,
         results=results,
     )
     (folder / "summary.json").write_text(json.dumps(summary, indent=2))
     with (folder / "decisions.csv").open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["imdb", "repeat", "added", "grade", "screen", "A", "B", "C", "D"])
+        w.writerow(
+            ["imdb", "repeat", "added", "grade", "screen", *[a.value for a in Strategy]]
+        )
         for uid, runs in samples.items():
             for i, answers in enumerate(runs):
                 w.writerow(
