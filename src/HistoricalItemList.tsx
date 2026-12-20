@@ -1,3 +1,4 @@
+import { recommendation } from "./curation";
 import React, { FC, useMemo, useState, useEffect } from "react";
 import { MenuItemType } from "./types";
 import {
@@ -53,13 +54,11 @@ const HistoricalItemsQuery = graphql`
 type HistoricalItem =
     HistoricalItemListQuery["response"]["historicalItems"]["nodes"][number];
 
-function getAIScore(item: HistoricalItem): string | null {
+function getVerdict(item: HistoricalItem): string | null {
     const details = item?.attributes?.find((a) => a.key === "ai")
         ?.details as Record<string, unknown> | null;
     if (!details) return null;
-    const raw = details["score"] ?? details["ai_score"];
-    if (typeof raw !== "number") return null;
-    return Math.round(raw * 100).toString();
+    return recommendation(details);
 }
 
 function dateLabel(unixTs: number | null | undefined): string {
@@ -101,7 +100,7 @@ const HistoryRow: FC<{ item: HistoricalItem }> = ({ item }) => {
             SetItemAddedMutation
         );
     const title = item?.checkedTitle || item?.title || "";
-    const aiScore = getAIScore(item);
+    const verdict = getVerdict(item);
     const genres =
         item?.attributes?.find((a) => a.key === "genres")?.values ?? [];
 
@@ -143,23 +142,7 @@ const HistoryRow: FC<{ item: HistoricalItem }> = ({ item }) => {
                     {item?.type === "tv" ? "TV" : "Movie"}
                 </span>
             </td>
-            <td>
-                {aiScore !== null ? (
-                    <>
-                        <span
-                            style={{
-                                fontFamily: "JetBrains Mono, monospace",
-                                color: "var(--fg)",
-                            }}
-                        >
-                            {aiScore}
-                        </span>
-                        <span style={{ color: "var(--fg-mute)" }}>/100</span>
-                    </>
-                ) : (
-                    <span style={{ color: "var(--fg-mute)" }}>—</span>
-                )}
-            </td>
+            <td>{verdict ?? "—"}</td>
             <td>
                 <span
                     className={`decision-tag ${

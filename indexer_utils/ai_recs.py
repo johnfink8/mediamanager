@@ -3,6 +3,7 @@ import logging
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from uuid import uuid4
 
 from decouple import config
 from openai import OpenAI, OpenAIError
@@ -14,7 +15,7 @@ from .judge.evidence import PoolItem, gather_evidence
 from .judge.facts import FactsError, afetch_facts, embed_text
 from .judge.prompt import build_prompt
 from .judge.verdict import MODEL as OPENAI_MODEL
-from .judge.verdict import SCORES, JudgeError, call_judge
+from .judge.verdict import PROMPTS, SCORES, JudgeError, Strategy, call_judge
 from .log import item_context
 from .models import IgnoreItem
 from .radarr_utils import radarr_query
@@ -173,7 +174,7 @@ async def annotate_with_ai_async(
     ``release`` is the name the candidate arrived under. Steps: TMDB facts
     onto ``attrs["facts"]``, the facts' vector onto the row (or stashed in
     ``attrs["_synopsis_vector_tmp"]`` for a row not created yet), web buzz,
-    the user's evidence from the DB, then one verdict call. A failure at any
+    the user's evidence from the DB, then judgment and selective movie review. A failure at any
     step is recorded as a failed ``ai`` block, which the repair job retries.
     """
     with item_context(f"{item_type}:{uid}"):
@@ -235,12 +236,25 @@ async def _judge(
     async with db_session() as session:
         ev = await gather_evidence(session, item_type, uid, facts, vec)
     system, user = build_prompt(item_type, release, facts, ev, buzz)
+    if item_type == "mv":
+        system += "\n" + (PROMPTS / "curation_goal.md").read_text()
     try:
         verdict = await call_judge(system, user)
     except JudgeError as exc:
         return _failed("judge", "judge_failed", str(exc))
 
+    initial = None
+    if item_type == "mv" and verdict["verdict"] == "lean_skip":
+        initial = verdict
+        try:
+            verdict = await call_judge(
+                system, user, strategy=Strategy.SELF_REVIEW, initial=initial
+            )
+        except JudgeError as exc:
+            return _failed("judge", "review_failed", str(exc))
     return {
+        "annotation_id": uuid4().hex,
+        "initial": initial,
         "model": OPENAI_MODEL,
         "verdict": verdict["verdict"],
         "value": verdict["verdict"] in ("add", "lean_add"),
@@ -263,7 +277,7 @@ async def _judge(
         "franchise": _titles(ev.franchise),
         "buzz": buzz,
         "prompt": user,
-        "elapsed_s": verdict["elapsed_s"],
+        "elapsed_s": verdict["elapsed_s"] + (initial["elapsed_s"] if initial else 0),
         "usage": verdict["usage"],
         "judged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "failure": None,

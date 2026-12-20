@@ -1,3 +1,4 @@
+import { recommendation } from "./curation";
 import React, { useMemo, useState } from "react";
 import {
     Chip,
@@ -68,7 +69,7 @@ const AIAttributeChip: React.FC<AIAttributeChipProps> = ({
     }, [ai]);
 
     const score = ai["score"] ?? ai["ai_score"];
-    const reason = ai["reason"] ?? ai["ai_reason"];
+    const reason = ai["editorial"] ?? ai["reason"] ?? ai["ai_reason"];
     const similar = (ai["similar_refs"] ?? ai["ai_similar_refs"]) as unknown;
     const failure = ai["failure"] as Record<string, unknown> | null | undefined;
     const failureMessage = useMemo(() => {
@@ -94,20 +95,7 @@ const AIAttributeChip: React.FC<AIAttributeChipProps> = ({
         typeof score === "number" ||
         typeof reason === "string";
 
-    const chipLabel = useMemo(() => {
-        if (failure) {
-            return "AI: Failed";
-        }
-        if (recommended === true) {
-            return typeof score === "number"
-                ? `AI: Recommended (${(score as number).toFixed(2)})`
-                : "AI: Recommended";
-        }
-        if (recommended === false) {
-            return "AI: Not Recommended";
-        }
-        return "AI";
-    }, [failure, recommended, score]);
+    const chipLabel = recommendation(ai);
 
     const handleRetry = () => {
         if (!itemId) return;
@@ -165,11 +153,6 @@ const AIAttributeChip: React.FC<AIAttributeChipProps> = ({
                                         {recommended
                                             ? "Recommended"
                                             : "Not recommended"}
-                                    </Typography>
-                                )}
-                                {typeof score === "number" && (
-                                    <Typography variant="body1">
-                                        Score: {(score as number).toFixed(3)}
                                     </Typography>
                                 )}
                                 {typeof reason === "string" && (

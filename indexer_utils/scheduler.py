@@ -67,6 +67,14 @@ class JobDescription:
 # Canonical metadata for every scheduled job. New jobs added by future
 # migrations should also add an entry here so the admin UI can label them.
 JOB_DESCRIPTIONS: Dict[str, JobDescription] = {
+    "run_editorial": JobDescription(
+        name="Write curator notes",
+        description="Write short recommendations for pending titles with a saved verdict.",
+    ),
+    "refresh_movie_screen": JobDescription(
+        name="Refresh movie screen",
+        description="Rebuild the high-recall shortlist from IMDb credits and dated Plex additions.",
+    ),
     PLEX_SCAN_JOB_ID: JobDescription(
         name="Scan Plex library",
         description=(

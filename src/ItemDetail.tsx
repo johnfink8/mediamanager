@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { assessment, recommendation } from "./curation";
 import { itemType } from "./types";
 import { itemLink } from "./util";
 import { graphql, useMutation } from "react-relay";
@@ -20,90 +21,8 @@ function getAttrValues(item: itemType, key: string): readonly string[] {
     return item.attributes?.find((a) => a.key === key)?.values ?? [];
 }
 
-function getAttrDetails(
-    item: itemType,
-    key: string
-): Record<string, unknown> | null {
-    const attr = item.attributes?.find((a) => a.key === key);
-    return (attr?.details as Record<string, unknown>) ?? null;
-}
-
 function getAttrFirst(item: itemType, key: string): string | undefined {
     return getAttrValues(item, key)[0];
-}
-
-interface AIInfo {
-    score: number | null;
-    reason: string | null;
-    recommended: boolean | null;
-    failed: boolean;
-    failure: Record<string, unknown> | null;
-    // Set when the synopsis step failed; the verdict can still be complete.
-    synopsisFailure: string | null;
-}
-
-function getAIInfo(item: itemType): AIInfo {
-    const details = getAttrDetails(item, "ai");
-    if (!details)
-        return {
-            score: null,
-            reason: null,
-            recommended: null,
-            failed: false,
-            failure: null,
-            synopsisFailure: null,
-        };
-    const rawScore = details["score"] ?? details["ai_score"];
-    const score = typeof rawScore === "number" ? rawScore : null;
-    const reason =
-        typeof details["reason"] === "string"
-            ? details["reason"]
-            : typeof details["ai_reason"] === "string"
-            ? details["ai_reason"]
-            : null;
-    const rawVal = details["value"];
-    const recommended =
-        typeof rawVal === "boolean"
-            ? rawVal
-            : typeof rawVal === "string"
-            ? rawVal.toLowerCase() === "true"
-            : null;
-    const failure = (details["failure"] as Record<string, unknown>) ?? null;
-    const rawSynopsisFailure = details["synopsis_failure"] as
-        | Record<string, unknown>
-        | null
-        | undefined;
-    const synopsisFailure = rawSynopsisFailure
-        ? String(rawSynopsisFailure["message"] ?? "synopsis generation failed")
-        : null;
-    return {
-        score,
-        reason,
-        recommended,
-        failed: !!failure,
-        failure,
-        synopsisFailure,
-    };
-}
-
-function aiVerdict(ai: AIInfo): string {
-    if (ai.failed) return "not-recommended";
-    if (ai.score !== null) {
-        if (ai.score >= 0.75) return "strong-match";
-        if (ai.score >= 0.5) return "good-match";
-        if (ai.score >= 0.25) return "weak-match";
-        return "not-recommended";
-    }
-    return ai.recommended === true ? "good-match" : "not-recommended";
-}
-
-function aiVerdictLabel(verdict: string): string {
-    return verdict.replace(/-/g, " ");
-}
-
-function aiDisplayScore(score: number | null): string {
-    if (score === null) return "—";
-    return Math.round(score * 100).toString();
 }
 
 const VISIBLE_ATTR_SKIP = new Set([
@@ -149,81 +68,71 @@ const AIBlock: React.FC<{
     onRetry: () => void;
     isRetrying: boolean;
 }> = ({ item, onRetry, isRetrying }) => {
-    const ai = getAIInfo(item);
-    const verdict = aiVerdict(ai);
-    const scoreDisplay = aiDisplayScore(ai.score);
+    const ai = assessment(item);
     const link = itemLink(item);
-
-    if (!item.attributes?.some((a) => a.key === "ai")) {
-        return null;
-    }
-
+    if (!ai) return null;
+    const failed = Boolean(ai.failed || ai.failure);
+    const screened = ai.screened_out === true;
+    const memo = String(ai.reason ?? ai.ai_reason ?? "");
+    const note = typeof ai.editorial === "string" ? ai.editorial : null;
+    const initial = ai.initial as Record<string, unknown> | undefined;
+    const synopsisFailure = ai.synopsis_failure as
+        | Record<string, unknown>
+        | undefined;
     return (
         <div className="ai-prominent">
-            <div className={`ai-bigscore ${verdict}`}>
-                {scoreDisplay}
-                <span className="of">/100</span>
-            </div>
-            <div>
-                <div className="ai-text-label">
-                    ✦ AI · {aiVerdictLabel(verdict)}
+            <div className="ai-text-label">{recommendation(ai)}</div>
+            {screened && (
+                <div className="ai-reason">
+                    Still in your queue. Request a review to get the curator’s
+                    take.
                 </div>
-                {ai.failed && (
-                    <div
-                        style={{
-                            color: "var(--bad)",
-                            fontSize: 12,
-                            marginBottom: 4,
-                        }}
-                    >
-                        AI assessment failed.
-                    </div>
-                )}
-                {ai.reason && <div className="ai-reason">{ai.reason}</div>}
-                {ai.synopsisFailure && (
-                    <div
-                        style={{
-                            color: "var(--fg-mute)",
-                            fontSize: 12,
-                            marginTop: 4,
-                        }}
-                    >
-                        Synopsis unavailable: {ai.synopsisFailure}
-                    </div>
-                )}
-                <div
-                    style={{
-                        display: "flex",
-                        gap: 8,
-                        marginTop: 6,
-                        alignItems: "center",
-                    }}
-                >
-                    {ai.failed && (
-                        <button
-                            className="ai-retry-btn"
-                            onClick={onRetry}
-                            disabled={isRetrying}
-                        >
-                            {isRetrying ? "Retrying…" : "Retry AI"}
-                        </button>
-                    )}
-                    {link && (
-                        <a
-                            href={link}
-                            target="_blank"
-                            rel="noreferrer"
-                            style={{
-                                fontSize: 11,
-                                color: "var(--fg-mute)",
-                                textDecoration: "none",
-                                letterSpacing: "0.04em",
-                            }}
-                        >
-                            ↗ details
-                        </a>
-                    )}
+            )}
+            {note && <div className="ai-reason">{note}</div>}
+            {!!ai.annotation_id && !note && !failed && (
+                <div className="ai-reason">
+                    {ai.editor_retry_at
+                        ? "Curator note delayed"
+                        : "Writing curator note…"}
                 </div>
+            )}
+            {memo &&
+                (failed || !ai.annotation_id ? (
+                    <div className="ai-reason">{memo}</div>
+                ) : (
+                    <details className="curator-evidence">
+                        <summary>Why this recommendation?</summary>
+                        <p>{memo}</p>
+                        {typeof initial?.reason === "string" && (
+                            <p>First impression — {initial.reason}</p>
+                        )}
+                    </details>
+                ))}
+            {synopsisFailure && (
+                <div className="ai-reason">
+                    Synopsis unavailable —{" "}
+                    {String(synopsisFailure.message ?? "generation failed")}
+                </div>
+            )}
+            <div className="curator-actions">
+                {(failed || screened) && (
+                    <button
+                        className="ai-retry-btn"
+                        onClick={onRetry}
+                        disabled={isRetrying}
+                    >
+                        {isRetrying
+                            ? "Reviewing…"
+                            : screened
+                            ? "Ask the curator"
+                            : "Retry AI"}
+                    </button>
+                )}
+                {link && (
+                    <a href={link} target="_blank" rel="noreferrer">
+                        Details ↗
+                    </a>
+                )}
             </div>
         </div>
     );

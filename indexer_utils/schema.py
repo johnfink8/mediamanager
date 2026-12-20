@@ -527,6 +527,15 @@ class Mutation:
                     if not item:
                         continue
                     ai = (item.attributes or {}).get("ai", {})
+                    if (
+                        item.ignore
+                        or item.added
+                        or ai.get("screened_out")
+                        or ai.get("failed")
+                        or ai.get("value") is None
+                        or (item.defer_until and item.defer_until > datetime.utcnow())
+                    ):
+                        continue
                     if ai.get("value") is not True:
                         item.ignore = True
                         session.add(item)

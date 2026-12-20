@@ -119,3 +119,25 @@ def run_annotation_repairs() -> None:
         stats["still_failed"],
         stats["decided_away"],
     )
+
+
+def run_editorial() -> None:
+    from .judge.editor import publish_pending
+
+    if asyncio.run(publish_pending()):
+        _signal_event("mv")
+        _signal_event("tv")
+
+
+def refresh_movie_screen() -> None:
+    import os
+    import subprocess
+    import sys
+
+    # Release the full IMDb working set when training finishes.
+    subprocess.run(
+        [sys.executable, "-m", "indexer_utils.judge.train"],
+        env={**os.environ, "OMP_NUM_THREADS": "3"},
+        timeout=3600,
+        check=True,
+    )

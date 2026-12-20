@@ -144,6 +144,10 @@ def base_rate_line(item_type: str, rate: Tuple[int, int]) -> str:
     )
 
 
+def system_prompt(today: Optional[date] = None) -> str:
+    return SYSTEM.format(today=(today or date.today()).isoformat())
+
+
 def build_prompt(
     item_type: str,
     release: str,
@@ -163,4 +167,4 @@ def build_prompt(
         f"FRANCHISE\n{franchise_block(item_type, facts, ev.franchise)}\n\n"
         f"BUZZ AS OF TODAY\n{buzz_block(buzz)}"
     )
-    return SYSTEM.format(today=(today or date.today()).isoformat()), user
+    return system_prompt(today), user

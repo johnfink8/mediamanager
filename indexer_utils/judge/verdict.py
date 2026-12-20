@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import re
 import time
-from typing import Any, Dict, List
+from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 from decouple import config
 from openai import AsyncOpenAI, OpenAIError
+from openai.types.chat import ChatCompletionMessageParam
 
 MODEL = config("OPENAI_MODEL", default="qwen3.8")
 VERDICTS = ("add", "lean_add", "lean_skip", "skip")
@@ -42,9 +45,61 @@ def parse_verdict(content: str) -> Dict[str, Any]:
     }
 
 
-async def call_judge(system: str, user: str) -> Dict[str, Any]:
+class Strategy(str, Enum):
+    INDEPENDENT = "A"
+    INFORMED = "B"
+    RECONSIDER = "C"
+    SELF_REVIEW = "D"
+
+    @property
+    def needs_initial(self) -> bool:
+        return self in (Strategy.RECONSIDER, Strategy.SELF_REVIEW)
+
+
+PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
+CARD = (PROMPTS / "statistical_context.md").read_text()
+REVIEW = (PROMPTS / "reconsider.md").read_text()
+
+
+def judge_messages(
+    system: str,
+    user: str,
+    strategy: Strategy = Strategy.INDEPENDENT,
+    within_screen: Optional[bool] = None,
+    initial: Optional[Dict[str, Any]] = None,
+) -> List[ChatCompletionMessageParam]:
+    if strategy in (Strategy.INFORMED, Strategy.RECONSIDER):
+        if within_screen is None:
+            raise ValueError("Missing statistical assessment")
+        card = CARD.format(band="inside" if within_screen else "outside")
+    else:
+        card = ""
+    if strategy == Strategy.INFORMED:
+        system += "\n" + card
+    messages: List[ChatCompletionMessageParam] = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    if strategy.needs_initial:
+        if initial is None:
+            raise ValueError("Missing initial verdict")
+        answer = {field: initial[field] for field in ("verdict", "reason", "evidence")}
+        messages.append({"role": "assistant", "content": json.dumps(answer)})
+        messages.append({"role": "user", "content": card + REVIEW})
+    return messages
+
+
+async def call_judge(
+    system: str,
+    user: str,
+    *,
+    strategy: Strategy = Strategy.INDEPENDENT,
+    within_screen: Optional[bool] = None,
+    initial: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """The parsed verdict plus timing and token usage. Raises ``JudgeError``
     with every attempt's error once ``ATTEMPTS`` replies failed."""
+    messages = judge_messages(system, user, strategy, within_screen, initial)
     errors: List[str] = []
     async with AsyncOpenAI(
         api_key=config("OPENAI_API_KEY"),
@@ -56,10 +111,7 @@ async def call_judge(system: str, user: str) -> Dict[str, Any]:
             try:
                 resp = await client.chat.completions.create(
                     model=MODEL,
-                    messages=[
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
+                    messages=messages,
                     temperature=0.3,
                     max_tokens=8000,
                 )

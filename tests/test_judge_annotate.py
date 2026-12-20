@@ -177,3 +177,28 @@ async def test_judge_failure_is_recorded(stubs: Any, monkeypatch: Any) -> None:
         "message": "no JSON object | no JSON object",
         "stage": "judge",
     }
+
+
+async def test_movie_second_look_keeps_first_verdict_private(
+    stubs: Any, monkeypatch: Any
+) -> None:
+    calls = []
+
+    async def judge(system: str, user: str, **kwargs: Any) -> Dict[str, Any]:
+        calls.append((system, user, kwargs))
+        return dict(
+            verdict="lean_skip" if len(calls) == 1 else "lean_add",
+            reason="Story",
+            evidence=[],
+            elapsed_s=1.0,
+            usage=None,
+        )
+
+    monkeypatch.setattr(ai_recs, "call_judge", judge)
+    ai = (await ai_recs.annotate_with_ai_async("mv", "tt1", "title", {}))["ai"]
+    assert len(calls) == 2
+    assert calls[0][:2] == calls[1][:2]
+    assert calls[1][2]["strategy"] == ai_recs.Strategy.SELF_REVIEW
+    assert "within_screen" not in calls[1][2]
+    assert ai["initial"]["verdict"] == "lean_skip"
+    assert ai["value"] and ai["verdict"] == "lean_add" and ai["elapsed_s"] == 2

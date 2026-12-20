@@ -83,6 +83,8 @@ services:
       - redis
     networks: [proxy]
   servermonitor:
+    volumes:
+      - movie_screen:/var/cache/mediamanager
     build:
       context: .
       target: runner
@@ -154,6 +156,7 @@ services:
     restart: unless-stopped
     networks: [proxy]
 volumes:
+  movie_screen:
   pg_data:
 
 networks:

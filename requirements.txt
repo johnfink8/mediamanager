@@ -20,3 +20,4 @@ openai>=1.0.0
 httpx
 apscheduler>=3.10,<4
 fastmcp>=2.11
+scikit-learn>=1.6,<2
