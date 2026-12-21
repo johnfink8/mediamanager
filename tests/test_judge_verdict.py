@@ -69,7 +69,7 @@ async def test_call_retries_a_bad_reply(monkeypatch: Any) -> None:
     _use(monkeypatch, client)
     out = await call_judge("system", "user")
     assert out["verdict"] == "skip"
-    assert out["usage"] == {"total_tokens": 10}
+    assert out["usage"] == {"total_tokens": 20}
     assert client.calls == 2
 
 

@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import { recommendation } from "./curation";
+import React, { useState } from "react";
 import {
     Chip,
     Dialog,
@@ -59,19 +60,13 @@ const AIAttributeChip: React.FC<AIAttributeChipProps> = ({
         return null;
     }
 
-    const ai = details as Record<string, unknown>;
-    const recommended = useMemo(() => {
-        const val = ai["value"];
-        if (typeof val === "boolean") return val;
-        if (typeof val === "string") return val.toLowerCase() === "true";
-        return undefined;
-    }, [ai]);
-
+    const ai = details;
+    const recommended = typeof ai.value === "boolean" ? ai.value : undefined;
     const score = ai["score"] ?? ai["ai_score"];
-    const reason = ai["reason"] ?? ai["ai_reason"];
+    const reason = ai["editorial"] ?? ai["reason"] ?? ai["ai_reason"];
     const similar = (ai["similar_refs"] ?? ai["ai_similar_refs"]) as unknown;
     const failure = ai["failure"] as Record<string, unknown> | null | undefined;
-    const failureMessage = useMemo(() => {
+    const failureMessage = (() => {
         if (!failure || typeof failure !== "object") return null;
         const code =
             typeof failure["code"] === "string" ? ` (${failure["code"]})` : "";
@@ -87,27 +82,14 @@ const AIAttributeChip: React.FC<AIAttributeChipProps> = ({
             return "AI request failed. Please retry.";
         }
         return `${parts.join(": ")}${code}`;
-    }, [failure]);
+    })();
 
     const hasSummary =
         recommended !== undefined ||
         typeof score === "number" ||
         typeof reason === "string";
 
-    const chipLabel = useMemo(() => {
-        if (failure) {
-            return "AI: Failed";
-        }
-        if (recommended === true) {
-            return typeof score === "number"
-                ? `AI: Recommended (${(score as number).toFixed(2)})`
-                : "AI: Recommended";
-        }
-        if (recommended === false) {
-            return "AI: Not Recommended";
-        }
-        return "AI";
-    }, [failure, recommended, score]);
+    const chipLabel = recommendation(ai);
 
     const handleRetry = () => {
         if (!itemId) return;
@@ -165,11 +147,6 @@ const AIAttributeChip: React.FC<AIAttributeChipProps> = ({
                                         {recommended
                                             ? "Recommended"
                                             : "Not recommended"}
-                                    </Typography>
-                                )}
-                                {typeof score === "number" && (
-                                    <Typography variant="body1">
-                                        Score: {(score as number).toFixed(3)}
                                     </Typography>
                                 )}
                                 {typeof reason === "string" && (

@@ -15,6 +15,8 @@ from imdb import Cinemagoer
 from .ai_recs import annotate_with_ai_async
 from .check_feedback import record_check_result
 from .filters import should_ignore_by_rules
+from .judge.screen import screen_movie
+from .judge.verdict import next_stage
 from .models import IgnoreItem
 from .plex_utils import find_movie
 from .radarr_utils import get_movie, radarr_query, reset_movies
@@ -77,9 +79,13 @@ async def _afinish_movie_candidate(
     poster = result.get("remotePoster")
 
     async with semaphore:
-        enriched_attrs = await annotate_with_ai_async(
-            "mv", imdb_id, normalized_title, attrs
-        )
+        # Only screen at intake. A manual retry must always reach the judge.
+        if next_stage(await asyncio.to_thread(screen_movie, imdb_id)) is None:
+            enriched_attrs = {**attrs, "ai": {"screened_out": True, "value": None}}
+        else:
+            enriched_attrs = await annotate_with_ai_async(
+                "mv", imdb_id, normalized_title, attrs
+            )
 
     note = "Flagged for review"
     try:

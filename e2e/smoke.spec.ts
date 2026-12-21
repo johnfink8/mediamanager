@@ -137,3 +137,22 @@ test.describe("smoke: GraphQL API", () => {
         expect(body.data.historicalItems.nodes.length).toBeGreaterThan(0);
     });
 });
+
+test("an unavailable curator note keeps the verdict and stops polling", async ({ page }) => {
+    await page.clock.install();
+    let queries = 0;
+    page.on("request", (request) => {
+        if (request.url().endsWith("/graphql") && request.postData()?.includes("ItemListQuery")) queries++;
+    });
+    await page.goto("/movies");
+    const card = page.locator("article").filter({ hasText: "Playwright Test Movie One" });
+    await expect(card.getByText("Curator note unavailable")).toBeVisible();
+    await expect(card.getByText("Worth a look")).toBeVisible();
+    await card.getByText("Why this recommendation?").click();
+    await expect(card.getByText("Original evidence")).toBeVisible();
+    expect(queries).toBeGreaterThan(0);
+    const before = queries;
+    await page.clock.fastForward(125000);
+    await page.waitForLoadState("networkidle");
+    expect(queries).toBe(before);
+});

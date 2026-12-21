@@ -75,6 +75,7 @@ async def find_broken_pending(session: AsyncSession) -> List[IgnoreItem]:
             IgnoreItem.ignore.is_(False),
             IgnoreItem.added.is_(False),
             or_(IgnoreItem.defer_until.is_(None), IgnoreItem.defer_until <= now),
+            ai.op("->>")("screened_out").is_distinct_from("true"),
             or_(
                 ai.is_(None),
                 ai.op("->>")("failed") == "true",

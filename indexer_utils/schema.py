@@ -102,6 +102,22 @@ def _check_run_from_dict(raw: Dict[str, Any]) -> CheckRunType:
     )
 
 
+def _recommendation(ai: object) -> Optional[bool]:
+    if (
+        not isinstance(ai, dict)
+        or ai.get("failed")
+        or ai.get("failure")
+        or ai.get("screened_out")
+    ):
+        return None
+    value = ai.get("value")
+    if value is True or value == "true":
+        return True
+    if value is False or value == "false":
+        return False
+    return None
+
+
 @strawberry.type(name="IgnoreItem")
 class IgnoreItemType:
     _id: strawberry.Private[int]
@@ -135,7 +151,7 @@ class IgnoreItemType:
         ai_obj = attrs.get("ai")
         if isinstance(ai_obj, dict):
             # Extract boolean value if provided, encode into values list as strings
-            ai_value = ai_obj.get("value")
+            ai_value = _recommendation(ai_obj)
             if isinstance(ai_value, bool):
                 ai_values = ["true" if ai_value else "false"]
             else:
@@ -145,7 +161,7 @@ class IgnoreItemType:
                 AttributeEntry(
                     key="ai",
                     values=ai_values,
-                    details=ai_obj,
+                    details={**ai_obj, "value": ai_value},
                 )
             )
 
@@ -526,8 +542,15 @@ class Mutation:
                     item = await session.get(IgnoreItem, gid.node_id)
                     if not item:
                         continue
-                    ai = (item.attributes or {}).get("ai", {})
-                    if ai.get("value") is not True:
+                    recommended = _recommendation((item.attributes or {}).get("ai"))
+                    if (
+                        item.ignore
+                        or item.added
+                        or recommended is None
+                        or (item.defer_until and item.defer_until > datetime.utcnow())
+                    ):
+                        continue
+                    if not recommended:
                         item.ignore = True
                         session.add(item)
                         await session.commit()

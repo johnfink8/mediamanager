@@ -1,9 +1,12 @@
 import React, { FC, useEffect, useState } from "react";
 
+import { assessment, bulkEligible, sections, section } from "./curation";
 import ItemDetail from "./ItemDetail";
 import { MenuItemType } from "./types";
 import {
     graphql,
+    fetchQuery,
+    useRelayEnvironment,
     PreloadedQuery,
     usePreloadedQuery,
     useQueryLoader,
@@ -120,6 +123,28 @@ const ItemList: FC<{
             ? menuItem.typeName
             : null;
 
+    const environment = useRelayEnvironment();
+    const awaitingCopy = items.some((item) => {
+        const ai = assessment(item);
+        return (
+            ai?.annotation_id &&
+            !ai.failed &&
+            !ai.editor_failed &&
+            !ai.editorial
+        );
+    });
+    useEffect(() => {
+        if (!awaitingCopy) return;
+        const timer = window.setInterval(() => {
+            if (!document.hidden)
+                fetchQuery<ItemListQuery>(environment, ItemListQueryGQL, {
+                    itemType: menuItem.typeName,
+                }).subscribe({ error: console.error });
+        }, 60000);
+        return () => window.clearInterval(timer);
+    }, [awaitingCopy, environment, menuItem.typeName]);
+
+    const bulkItems = items.filter(bulkEligible);
     const isMovies = menuItem.typeName === "mv";
     const sectionLabel = isMovies ? "movies" : "shows";
 
@@ -160,7 +185,7 @@ const ItemList: FC<{
                                     acceptAllRecommended({
                                         variables: {
                                             input: {
-                                                ids: items.map((i) => i.id),
+                                                ids: bulkItems.map((i) => i.id),
                                                 itemType: recheckItemType,
                                             },
                                         },
@@ -177,7 +202,11 @@ const ItemList: FC<{
                                         },
                                     })
                                 }
-                                disabled={isAccepting || isRechecking}
+                                disabled={
+                                    !bulkItems.length ||
+                                    isAccepting ||
+                                    isRechecking
+                                }
                             >
                                 Accept all recommended
                             </button>
@@ -253,9 +282,35 @@ const ItemList: FC<{
                               </div>
                           </div>
                       ))
-                    : items.map((item) => (
-                          <ItemDetail key={item.uid} item={item} />
-                      ))}
+                    : sections.map((label) => {
+                          const group = items.filter(
+                              (item) => section(item) === label
+                          );
+                          if (!group.length) return null;
+                          const cards = group.map((item) => (
+                              <ItemDetail key={item.id} item={item} />
+                          ));
+                          if (label === "Unlikely")
+                              return (
+                                  <details
+                                      className="screened-section"
+                                      key={label}
+                                  >
+                                      <summary>
+                                          {label} · {group.length}
+                                      </summary>
+                                      <div className="queue">{cards}</div>
+                                  </details>
+                              );
+                          return (
+                              <React.Fragment key={label}>
+                                  <h2 className="queue-heading">
+                                      {label} <span>{group.length}</span>
+                                  </h2>
+                                  {cards}
+                              </React.Fragment>
+                          );
+                      })}
                 {!isRechecking && items.length === 0 && (
                     <div className="empty" style={{ gridColumn: "1 / -1" }}>
                         <div className="e-title">Queue is clear</div>
