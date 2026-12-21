@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from datetime import datetime
 from typing import Any
@@ -17,10 +16,11 @@ from ..models import IgnoreItem
 from ..session import db_session
 from .prompt import buzz_block, facts_block
 from .usage import Usage
-from .verdict import MODEL, PROMPTS, VERDICTS
+from .verdict import MODEL, PROMPTS, VERDICTS, reply_object
 
 logger = logging.getLogger(__name__)
 EDITOR = (PROMPTS / "editor.md").read_text()
+MAX_EDITOR_ATTEMPTS = 3
 
 
 async def write_copy(kind: str, attrs: dict[str, Any], usage: Usage) -> str:
@@ -55,8 +55,7 @@ async def compose(decision: str, memo: str, source: str, usage: Usage) -> str:
             )
         usage.record(response.usage)
         raw = response.choices[0].message.content or ""
-        result = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())
-        return validate_note(result.get("reason"))
+        return validate_note(reply_object(raw).get("reason"))
 
 
 def validate_note(prose: object) -> str:
@@ -82,6 +81,7 @@ async def publish_pending(limit: int = 6) -> int:
                     ai["verdict"].astext.in_(VERDICTS),
                     ai["annotation_id"].astext.is_not(None),
                     ai["editorial"].astext.is_(None),
+                    ai["editor_failed"].astext.is_distinct_from("true"),
                     or_(
                         ai["editor_retry_at"].astext.is_(None),
                         cast(ai["editor_retry_at"].astext, Float) <= time.time(),
@@ -104,21 +104,31 @@ async def publish_pending(limit: int = 6) -> int:
             if not row or row.ignore or row.added or not row.shown:
                 continue
             current = dict((row.attributes or {}).get("ai") or {})
-            if current.get("annotation_id") != attrs["ai"][
-                "annotation_id"
-            ] or current.get("editorial"):
+            if (
+                current.get("annotation_id") != attrs["ai"]["annotation_id"]
+                or current.get("editorial")
+                or current.get("editor_failed")
+                or current.get("editor_failures") != attrs["ai"].get("editor_failures")
+            ):
                 continue
             if usage.attempts:
                 current["editor_attempts"] = [
                     *current.get("editor_attempts", []),
                     *usage.attempts,
-                ]
+                ][-MAX_EDITOR_ATTEMPTS:]
+            current.pop("editor_retry_at", None)
             if prose:
                 current["editorial"] = prose
-                current.pop("editor_retry_at", None)
+                current.pop("editor_failures", None)
                 completed += 1
             else:
-                current["editor_retry_at"] = time.time() + 3600
+                # Missing facts can fail before an inference attempt is recorded.
+                failures = current.get("editor_failures", 0) + 1
+                current["editor_failures"] = failures
+                if failures >= MAX_EDITOR_ATTEMPTS:
+                    current["editor_failed"] = True
+                else:
+                    current["editor_retry_at"] = time.time() + 3600
             row.attributes = {**(row.attributes or {}), "ai": current}
             await session.commit()
     return completed

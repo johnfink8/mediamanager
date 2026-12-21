@@ -17,6 +17,7 @@ type Assessment = {
     failed: boolean;
     annotation_id: string | null;
     editorial: string | null;
+    editor_failed: boolean;
     reason: string | null;
     editor_retry_at: number | null;
 };
@@ -37,6 +38,7 @@ export function assessment(item: itemType): Assessment | null {
         failed: !!(ai.failed || ai.failure),
         annotation_id: text(ai.annotation_id),
         editorial: text(ai.editorial),
+        editor_failed: ai.editor_failed === true,
         reason: text(ai.reason ?? ai.ai_reason),
         editor_retry_at:
             typeof ai.editor_retry_at === "number" ? ai.editor_retry_at : null,

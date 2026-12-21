@@ -288,3 +288,39 @@ def test_invalid_flags_and_legacy_telemetry(tmp_path: Path) -> None:
     totals = cost.summary()
     assert totals["known_attempts"] == 1 and totals["known_seconds"] == 3
     assert totals["tokens"] is totals["seconds"] is totals["attempts"] is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '<think>{"reason":"private"}</think>\n```json\n{"reason":"A tense chase."}\n```',
+        'Here you go: {"reason":"A tense chase."} Hope that helps.',
+    ],
+)
+async def test_wrapped_editor_response(
+    raw: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from indexer_utils.judge import editor
+    from indexer_utils.judge.usage import Usage
+
+    client = Client()
+    client.chat.completions.create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=raw))], usage=None
+        )
+    )
+    monkeypatch.setattr(editor, "AsyncOpenAI", lambda **kwargs: client)
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    assert (
+        await editor.compose("lean_add", "memo", "facts", Usage()) == "A tense chase."
+    )
+
+
+@pytest.mark.parametrize(
+    "raw", ['[{"reason":"nested"}]', "null", "garbage", "{broken}"]
+)
+def test_reject_non_object_replies(raw: str) -> None:
+    with pytest.raises(ValueError):
+        verdict.reply_object(raw)

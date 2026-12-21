@@ -196,3 +196,65 @@ def test_parent_cleans_training_workspace_on_timeout(
     with pytest.raises(subprocess.TimeoutExpired):
         jobs.refresh_movie_screen()
     assert list(tmp_path.iterdir()) == [index] and index.read_text() == "previous"
+
+
+@pytest.mark.parametrize("failure", ["malformed", "missing_facts", "recover"])
+async def test_editor_retries_are_bounded_per_annotation(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    ai = dict(annotation_id="v1", verdict="lean_add", value=True, reason="original")
+    await IgnoreItem.create(
+        item_type="tv",
+        uid="100",
+        title="test",
+        shown=True,
+        ignore=False,
+        attributes={"ai": ai},
+    )
+    now = 1_800_000_000
+    monkeypatch.setattr(editor, "time", SimpleNamespace(time=lambda: now))
+    calls = 0
+
+    async def write(kind: str, attrs: dict[str, Any], usage: Usage) -> str:
+        nonlocal calls
+        calls += 1
+        if failure == "missing_facts":
+            raise KeyError("facts")
+        with usage.measure():
+            if failure == "recover" and calls == editor.MAX_EDITOR_ATTEMPTS:
+                return "Worth seeing."
+            raise ValueError("invalid copy")
+
+    monkeypatch.setattr(editor, "write_copy", write)
+    for n in range(1, editor.MAX_EDITOR_ATTEMPTS + 1):
+        assert await editor.publish_pending() == int(
+            failure == "recover" and n == editor.MAX_EDITOR_ATTEMPTS
+        )
+        assert await editor.publish_pending() == 0
+        assert calls == n
+        now += 3601
+    assert await editor.publish_pending() == 0
+    assert calls == editor.MAX_EDITOR_ATTEMPTS
+    async with db_session() as s:
+        row = await s.get(IgnoreItem, 1)
+        assert row and row.attributes
+        result = row.attributes["ai"]
+        assert all(result[k] == v for k, v in ai.items())
+        assert "editor_retry_at" not in result
+        assert len(result.get("editor_attempts", [])) == (
+            0 if failure == "missing_facts" else editor.MAX_EDITOR_ATTEMPTS
+        )
+        assert not await find_broken_pending(s)
+        if failure == "recover":
+            assert result["editorial"] == "Worth seeing."
+            assert "editor_failed" not in result and "editor_failures" not in result
+        else:
+            assert result["editor_failed"] is True
+            assert result["editor_failures"] == editor.MAX_EDITOR_ATTEMPTS
+        row.attributes = {"ai": dict(ai, annotation_id="v2")}
+        await s.commit()
+    monkeypatch.setattr(editor, "write_copy", AsyncMock(return_value="New note"))
+    assert await editor.publish_pending() == 1

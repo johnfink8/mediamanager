@@ -126,7 +126,12 @@ const ItemList: FC<{
     const environment = useRelayEnvironment();
     const awaitingCopy = items.some((item) => {
         const ai = assessment(item);
-        return ai?.annotation_id && !ai.editorial;
+        return (
+            ai?.annotation_id &&
+            !ai.failed &&
+            !ai.editor_failed &&
+            !ai.editorial
+        );
     });
     useEffect(() => {
         if (!awaitingCopy) return;

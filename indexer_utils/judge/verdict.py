@@ -6,7 +6,7 @@ import json
 import re
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, TypedDict
+from typing import Any, List, Optional, TypedDict
 
 from decouple import config
 from openai import AsyncOpenAI, OpenAIError
@@ -40,12 +40,21 @@ class Judgement(Verdict):
     attempts: list[Attempt]
 
 
-def parse_verdict(content: str) -> Verdict:
+def reply_object(content: str) -> dict[str, Any]:
     text = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
+    start = text.find("{")
+    if start == -1:
         raise ValueError(f"no JSON object in reply: {text[:200]!r}")
-    return validate_verdict(json.loads(m.group(0)))
+    if text[:start].rstrip().endswith("["):
+        raise ValueError("Expected a JSON object, got an array")
+    obj, _ = json.JSONDecoder().raw_decode(text, start)
+    if not isinstance(obj, dict):
+        raise ValueError("Expected a JSON object")
+    return obj
+
+
+def parse_verdict(content: str) -> Verdict:
+    return validate_verdict(reply_object(content))
 
 
 def validate_verdict(obj: object) -> Verdict:

@@ -89,7 +89,9 @@ const AIBlock: React.FC<{
             {note && <div className="ai-reason">{note}</div>}
             {!!ai.annotation_id && !note && !failed && (
                 <div className="ai-reason">
-                    {ai.editor_retry_at
+                    {ai.editor_failed
+                        ? "Curator note unavailable"
+                        : ai.editor_retry_at
                         ? "Curator note delayed"
                         : "Writing curator note…"}
                 </div>

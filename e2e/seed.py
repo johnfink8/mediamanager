@@ -23,6 +23,15 @@ async def seed() -> None:
             item_type="mv",
             uid="playwright-test-mv-001",
             title="Playwright Test Movie One",
+            attributes={
+                "ai": {
+                    "annotation_id": "finished",
+                    "value": True,
+                    "verdict": "lean_add",
+                    "reason": "Original evidence",
+                    "editor_failed": True,
+                }
+            },
             ignore=False,
             added=False,
         ),
