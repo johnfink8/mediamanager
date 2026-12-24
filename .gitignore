@@ -101,3 +101,5 @@ local
 nginx.conf.bak*
 
 /trials/movie-catalog/
+
+/trials/tv-catalog/

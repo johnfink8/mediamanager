@@ -5,3 +5,5 @@ Dockerfile
 docker-compose.yml
 
 trials/movie-catalog/
+
+trials/tv-catalog/

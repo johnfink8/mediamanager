@@ -83,13 +83,17 @@ def load(root: Path) -> tuple[list[Movie], dict[str, set[str]]]:
 
 
 def matrix(
-    rows: list[Movie], cast: dict[str, set[str]]
+    rows: list[Movie],
+    cast: dict[str, set[str]],
+    *,
+    first_year: int = 2021,
+    validation_year: int = VALIDATION_YEAR,
 ) -> tuple[list[str], np.ndarray, np.ndarray]:
     genres = sorted(
         {
             g
             for year, _, _, tags, _, _ in rows
-            if year < VALIDATION_YEAR
+            if year < validation_year
             for g in credits(tags)
         }
     )
@@ -115,7 +119,7 @@ def matrix(
                     ]
                 )
                 current.update(people)
-            if year >= 2021:
+            if year >= first_year:
                 keys.append(uid)
                 years.append(year)
                 data.append(values)
