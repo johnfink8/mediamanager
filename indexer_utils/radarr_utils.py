@@ -6,6 +6,8 @@ import requests
 from decouple import config
 from requests.auth import HTTPBasicAuth
 
+from .arr import raise_request_error
+
 
 def radarr_query(cmd: str, method: str = "get", **kwargs: Any) -> Any:
     session = requests.Session()
@@ -28,7 +30,7 @@ def radarr_query(cmd: str, method: str = "get", **kwargs: Any) -> Any:
             auth=auth,
         )
     if resp.status_code >= 400:
-        raise Exception(resp.status_code, resp.text)
+        raise_request_error("Radarr", method, resp.status_code, resp.text)
     if not resp.text:
         return None
     return json.loads(resp.text)

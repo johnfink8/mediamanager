@@ -6,6 +6,13 @@ import requests
 from decouple import config
 from requests.auth import HTTPBasicAuth
 
+from .arr import (
+    quality_profile_id,
+    raise_request_error,
+    require_created,
+    root_folder_path,
+)
+
 
 def _sn_request(cmd: str, method: str, **kwargs: object) -> object:
     session = requests.Session()
@@ -19,7 +26,7 @@ def _sn_request(cmd: str, method: str, **kwargs: object) -> object:
     else:
         r = getattr(session, method)(url, json=kwargs, auth=auth)
     if r.status_code >= 400:
-        raise Exception(r.status_code, r.text)
+        raise_request_error("Sonarr", method, r.status_code, r.text)
     if not r.text:
         return None
     return json.loads(r.text)
@@ -198,7 +205,18 @@ async def aupgrade_by_tvdb(
 
 
 def add_series(tvdb: str, all_seasons: bool = True) -> None:
-    series = query_series(tvdb)
+    folders: Any = sn_query("rootfolder")
+    root = root_folder_path(
+        "Sonarr", folders, config("SONARR_ROOT_FOLDER", default="/mnt/syno4/TV")
+    )
+    profiles: Any = sn_query("qualityprofile")
+    profile_id = quality_profile_id(
+        "Sonarr", profiles, config("SONARR_QUALITY_PROFILE", default="WEB-1080p")
+    )
+    matches: Any = sn_query("series/lookup", term="tvdb:" + tvdb)
+    if not matches:
+        raise ValueError(f"Sonarr found no series for tvdb {tvdb}")
+    series = matches[0]
     seasons = series["seasons"][:]
     if all_seasons:
         for season in seasons:
@@ -210,14 +228,13 @@ def add_series(tvdb: str, all_seasons: bool = True) -> None:
         "searchForMissingEpisodes": True,
         "searchForCutoffUnmetEpisodes": False,
     }
-    series["rootFolderPath"] = "/store/TV"
-    series["qualityProfileId"] = 5
+    series["rootFolderPath"] = root
+    series["qualityProfileId"] = profile_id
     series.update(
         {
-            "languageProfileId": 1,
             "seasonFolder": True,
             "monitored": True,
             "useSceneNumbering": False,
         }
     )
-    series = sn_query("series", post=True, **series)
+    require_created("Sonarr", sn_query("series", post=True, **series))

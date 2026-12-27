@@ -13,6 +13,7 @@ from decouple import config
 from imdb import Cinemagoer
 
 from .ai_recs import annotate_with_ai_async
+from .arr import quality_profile_id, require_created, root_folder_path
 from .check_feedback import record_check_result
 from .filters import should_ignore_by_rules
 from .judge.screen import screen_movie
@@ -646,21 +647,24 @@ async def check_shows(days: int) -> None:
         )
 
 
-def movie_root_folder(folders: List[Dict[str, Any]]) -> Dict[str, Any]:
-    for folder in folders:
-        if folder.get("path", "") == "/mnt/syno4/Movies":
-            return folder
-    return folders[-1]
-
-
 def addMovie(imdbId: str) -> None:
-    result = radarr_query("movie/lookup/imdb", imdbid=imdbId)
-    rootfolder = movie_root_folder(radarr_query("rootfolder"))
-    data = result
-    data["addOptions"] = {"searchForMovie": True}  # type: ignore
-    data["rootFolderPath"] = rootfolder["path"]  # type: ignore
-    data["qualityProfileId"] = 1  # type: ignore
-    data["monitored"] = True  # type: ignore
-    data["minimumAvailability"] = "announced"  # type: ignore
-    data["id"] = 0  # type: ignore
-    radarr_query("movie", method="post", **data)  # type: ignore
+    root = root_folder_path(
+        "Radarr",
+        radarr_query("rootfolder"),
+        config("RADARR_ROOT_FOLDER", default="/mnt/syno4/Movies"),
+    )
+    profile_id = quality_profile_id(
+        "Radarr",
+        radarr_query("qualityprofile"),
+        config("RADARR_QUALITY_PROFILE", default="HD Bluray + WEB"),
+    )
+    data = radarr_query("movie/lookup/imdb", imdbid=imdbId)
+    if not data:
+        raise ValueError(f"Radarr found no movie for {imdbId}")
+    data["addOptions"] = {"searchForMovie": True}
+    data["rootFolderPath"] = root
+    data["qualityProfileId"] = profile_id
+    data["monitored"] = True
+    data["minimumAvailability"] = "announced"
+    data["id"] = 0
+    require_created("Radarr", radarr_query("movie", method="post", **data))

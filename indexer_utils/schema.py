@@ -508,6 +508,7 @@ class SetRecommendationPreferenceInput:
 class AcceptAllRecommendedResult:
     added_count: int
     ignored_count: int
+    failures: List[str]
     items: IgnoreItemList
 
 
@@ -536,12 +537,15 @@ class Mutation:
     ) -> AcceptAllRecommendedResult:
         added_count = 0
         ignored_count = 0
+        failures: List[str] = []
         for gid in data.ids:
+            label = str(gid)
             try:
                 async with db_session() as session:
                     item = await session.get(IgnoreItem, gid.node_id)
                     if not item:
                         continue
+                    label = item.checked_title or item.title or label
                     recommended = _recommendation((item.attributes or {}).get("ai"))
                     if (
                         item.ignore
@@ -565,11 +569,13 @@ class Mutation:
                     session.add(item)
                     await session.commit()
                     added_count += 1
-            except Exception:
+            except Exception as exc:
                 logger.exception("Failed to add item %s", gid)
+                failures.append(f"{label}: {exc}")
         return AcceptAllRecommendedResult(
             added_count=added_count,
             ignored_count=ignored_count,
+            failures=failures,
             items=IgnoreItemList(item_type=data.item_type),
         )
 
