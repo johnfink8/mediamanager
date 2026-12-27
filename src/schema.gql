@@ -12,6 +12,7 @@ input AcceptAllRecommendedInput {
 type AcceptAllRecommendedResult {
   addedCount: Int!
   ignoredCount: Int!
+  failures: [String!]!
   items: IgnoreItemList!
 }
 

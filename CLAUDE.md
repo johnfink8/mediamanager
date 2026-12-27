@@ -81,6 +81,10 @@ The rubric was tuned offline by replaying Feb–May 2026 queue decisions (gitign
 
 Relevant env (via `python-decouple`/`.env`): `OPENAI_BASE_URL` (local OpenAI-compatible chat server), `OPENAI_API_KEY` (fake — the servers are unauthenticated), `OPENAI_MODEL` (the judge's model), `OPENAI_EMBEDDING_MODEL`, `OPENAI_EMBEDDING_BASE_URL` (where embeddings are served; defaults to `OPENAI_BASE_URL`), `BRAVE_API_KEY` (buzz search), `AI_ANNOTATE_CONCURRENCY` (judged candidates in flight during ingest), `AI_REPAIR_BATCH_LIMIT`.
 
+## Radarr / Sonarr Adds
+
+`add_series` (`sonarr_utils.py`) and `addMovie` (`vid_utils.py`) look up their root folder and quality profile in the live app by path and name (`arr.py`), and refuse to add when either is missing. Set them with `SONARR_ROOT_FOLDER`, `SONARR_QUALITY_PROFILE`, `RADARR_ROOT_FOLDER` and `RADARR_QUALITY_PROFILE`; the defaults match production.
+
 ## Code Style & Tooling
 
 ### Python

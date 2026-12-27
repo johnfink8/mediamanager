@@ -2,6 +2,7 @@ import React, { FC, useEffect, useState } from "react";
 
 import { assessment, bulkEligible, sections, section } from "./curation";
 import ItemDetail from "./ItemDetail";
+import { errorMessage } from "./errors";
 import { MenuItemType } from "./types";
 import {
     graphql,
@@ -69,6 +70,7 @@ const AcceptAllRecommendedMutation = graphql`
         acceptAllRecommended(data: $input) {
             addedCount
             ignoredCount
+            failures
             items {
                 id
                 nodes {
@@ -117,6 +119,7 @@ const ItemList: FC<{
             AcceptAllRecommendedMutation
         );
     const [acceptMessage, setAcceptMessage] = useState<string | null>(null);
+    const [acceptFailures, setAcceptFailures] = useState<readonly string[]>([]);
 
     const recheckItemType =
         menuItem.typeName === "mv" || menuItem.typeName === "tv"
@@ -181,7 +184,8 @@ const ItemList: FC<{
                             </button>
                             <button
                                 className="btn"
-                                onClick={() =>
+                                onClick={() => {
+                                    setAcceptFailures([]);
                                     acceptAllRecommended({
                                         variables: {
                                             input: {
@@ -190,8 +194,12 @@ const ItemList: FC<{
                                             },
                                         },
                                         onCompleted(response) {
-                                            const { addedCount, ignoredCount } =
-                                                response.acceptAllRecommended;
+                                            const {
+                                                addedCount,
+                                                ignoredCount,
+                                                failures,
+                                            } = response.acceptAllRecommended;
+                                            setAcceptFailures(failures);
                                             setAcceptMessage(
                                                 `Added ${addedCount}, skipped ${ignoredCount}`
                                             );
@@ -200,8 +208,12 @@ const ItemList: FC<{
                                                 5000
                                             );
                                         },
-                                    })
-                                }
+                                        onError: (error) =>
+                                            setAcceptFailures([
+                                                errorMessage(error),
+                                            ]),
+                                    });
+                                }}
                                 disabled={
                                     !bulkItems.length ||
                                     isAccepting ||
@@ -231,6 +243,22 @@ const ItemList: FC<{
                     }}
                 >
                     {acceptMessage}
+                </div>
+            )}
+
+            {acceptFailures.length > 0 && (
+                <div
+                    role="alert"
+                    style={{
+                        padding: "0 36px 12px",
+                        color: "var(--bad)",
+                        fontSize: 13,
+                    }}
+                >
+                    Couldn&apos;t add:
+                    {acceptFailures.map((failure, index) => (
+                        <div key={index}>{failure}</div>
+                    ))}
                 </div>
             )}
 

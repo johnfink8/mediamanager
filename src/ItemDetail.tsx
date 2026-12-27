@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { assessment, recommendation } from "./curation";
 import { itemType } from "./types";
+import { errorMessage } from "./errors";
 import { itemLink } from "./util";
 import { graphql, useMutation } from "react-relay";
 import { AddItemMutation, DeleteItemMutation } from "./ItemList";
@@ -261,6 +262,7 @@ const ItemDetail: React.FC<{ item: itemType }> = ({ item }) => {
     const [exiting, setExiting] = useState<
         null | "added" | "ignored" | "deferred"
     >(null);
+    const [addError, setAddError] = useState<string | null>(null);
     const [addItem] = useMutation<ItemListAddItemMutation>(AddItemMutation);
     const [deleteItem] =
         useMutation<ItemListDeleteItemMutation>(DeleteItemMutation);
@@ -272,9 +274,17 @@ const ItemDetail: React.FC<{ item: itemType }> = ({ item }) => {
     const size = getAttrFirst(item, "size");
 
     const handleAdd = () => {
+        setAddError(null);
         setExiting("added");
         setTimeout(
-            () => addItem({ variables: { input: { id: item.id } } }),
+            () =>
+                addItem({
+                    variables: { input: { id: item.id } },
+                    onError: (error) => {
+                        setExiting(null);
+                        setAddError(errorMessage(error));
+                    },
+                }),
             500
         );
     };
@@ -320,6 +330,15 @@ const ItemDetail: React.FC<{ item: itemType }> = ({ item }) => {
                 />
 
                 <CardTabs item={item} />
+
+                {addError && (
+                    <div
+                        role="alert"
+                        style={{ color: "var(--bad)", fontSize: 13 }}
+                    >
+                        Couldn&apos;t add: {addError}
+                    </div>
+                )}
 
                 <div className="card-actions">
                     <button className="btn-add" onClick={handleAdd}>
