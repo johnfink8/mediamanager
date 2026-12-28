@@ -156,3 +156,26 @@ test("an unavailable curator note keeps the verdict and stops polling", async ({
     await page.waitForLoadState("networkidle");
     expect(queries).toBe(before);
 });
+
+test("Accept all recommended ignores unlikely titles and keeps unassessed ones", async ({
+    page,
+}) => {
+    await page.goto("/tv");
+    const unlikely = page.getByText("Unlikely · 1");
+    await expect(unlikely).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: "Accept all recommended" }).click();
+
+    await expect(page.getByText("Added 0, ignored 1")).toBeVisible();
+    await expect(unlikely).not.toBeVisible();
+    await expect(
+        page.getByText("Playwright Test Show One").first()
+    ).toBeVisible();
+    await page.goto("/history");
+    await page.locator(".toolbar").getByRole("button", { name: "TV" }).click();
+    await expect(
+        page
+            .getByRole("row", { name: "Playwright Screened Show" })
+            .locator(".decision-tag")
+    ).toHaveText("Ignored");
+});

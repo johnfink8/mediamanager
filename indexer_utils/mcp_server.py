@@ -28,6 +28,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from indexer_utils.ai_recs import (
     annotate_with_ai_async,
     refresh_visible_item_attributes,
+    release_screen,
 )
 from indexer_utils.compat import assess_compatibility
 from indexer_utils.models import (
@@ -373,6 +374,8 @@ async def retry_ai(item_id: int) -> Dict[str, Any]:
         attrs = dict(item.attributes or {})
         attrs.pop("ai", None)
         attrs.pop("_synopsis_vector_tmp", None)
+        release_screen(item)
+        await session.commit()
 
     refreshed = await annotate_with_ai_async(item_type, uid, title, attrs)
 
@@ -400,6 +403,8 @@ async def refresh_item(item_id: int) -> Dict[str, Any]:
         item = await session.get(IgnoreItem, item_id)
         if item is None:
             raise ValueError(f"No candidate with id {item_id}")
+        release_screen(item)
+        await session.commit()
         attrs = refresh_visible_item_attributes(item)
         item_type = item.item_type
         uid = item.uid
@@ -465,6 +470,9 @@ async def recheck_visible(item_type: str) -> Dict[str, Any]:
                 )
             ).scalars()
         )
+        for item in items:
+            release_screen(item)
+        await session.commit()
         prepared: List[Dict[str, Any]] = []
         for item in items:
             attrs = refresh_visible_item_attributes(item)

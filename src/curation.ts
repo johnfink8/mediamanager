@@ -47,7 +47,7 @@ export function assessment(item: itemType): Assessment | null {
 
 export function bulkEligible(item: itemType) {
     const ai = assessment(item);
-    return !!ai && !ai.failed && !ai.screened_out && ai.value !== null;
+    return !!ai && !ai.failed && (ai.screened_out || ai.value !== null);
 }
 
 export function recommendation(ai: Record<string, unknown>): string {

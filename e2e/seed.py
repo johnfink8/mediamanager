@@ -57,6 +57,14 @@ async def seed() -> None:
             ignore=False,
             added=False,
         ),
+        IgnoreItem(
+            item_type="tv",
+            uid="playwright-test-tv-005",
+            title="Playwright Screened Show",
+            attributes={"ai": {"screened_out": True, "value": None}},
+            ignore=False,
+            added=False,
+        ),
         # Ignored movies — appear in Movie History
         IgnoreItem(
             item_type="mv",

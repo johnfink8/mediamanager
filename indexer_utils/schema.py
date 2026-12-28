@@ -12,6 +12,7 @@ from strawberry.scalars import ID, JSON
 from indexer_utils.ai_recs import (
     annotate_with_ai_async,
     refresh_visible_item_attributes,
+    release_screen,
 )
 from indexer_utils.check_feedback import get_check_history
 from indexer_utils.session import db_session
@@ -116,6 +117,18 @@ def _recommendation(ai: object) -> Optional[bool]:
     if value is False or value == "false":
         return False
     return None
+
+
+def _bulk_decision(ai: object) -> Optional[bool]:
+    """True adds the title, False ignores it, None leaves it in the queue."""
+    if (
+        isinstance(ai, dict)
+        and ai.get("screened_out") is True
+        and not ai.get("failed")
+        and not ai.get("failure")
+    ):
+        return False
+    return _recommendation(ai)
 
 
 @strawberry.type(name="IgnoreItem")
@@ -546,15 +559,15 @@ class Mutation:
                     if not item:
                         continue
                     label = item.checked_title or item.title or label
-                    recommended = _recommendation((item.attributes or {}).get("ai"))
+                    should_add = _bulk_decision((item.attributes or {}).get("ai"))
                     if (
                         item.ignore
                         or item.added
-                        or recommended is None
+                        or should_add is None
                         or (item.defer_until and item.defer_until > datetime.utcnow())
                     ):
                         continue
-                    if not recommended:
+                    if not should_add:
                         item.ignore = True
                         session.add(item)
                         await session.commit()
@@ -622,6 +635,8 @@ class Mutation:
             attrs = dict(item.attributes or {})
             attrs.pop("ai", None)
             attrs.pop("_synopsis_vector_tmp", None)
+            release_screen(item)
+            await session.commit()
 
         refreshed_attrs = await annotate_with_ai_async(item_type, uid, title, attrs)
 
@@ -652,6 +667,9 @@ class Mutation:
                 )
             )
             items = list(result.scalars())
+            for item in items:
+                release_screen(item)
+            await session.commit()
             prepared: List[Dict[str, Any]] = []
             for item in items:
                 attrs = refresh_visible_item_attributes(item)
