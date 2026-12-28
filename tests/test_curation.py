@@ -1,12 +1,13 @@
 import asyncio
 import sqlite3
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import pytest
 from strawberry.relay import GlobalID
 
-from indexer_utils import schema, vid_utils
+from indexer_utils import mcp_server, schema, vid_utils
 from indexer_utils.judge import editor, screen, train
 from indexer_utils.judge.usage import Usage
 from indexer_utils.models import IgnoreItem
@@ -41,7 +42,7 @@ def test_credit_history_excludes_same_year_and_later_work() -> None:
         assert x[:, index].tolist() == [1, 1, 3]
 
 
-async def test_screened_movie_stays_open_through_repairs_and_bulk_accept(
+async def test_screened_movie_stays_open_until_bulk_accept_ignores_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(vid_utils, "screen_movie", lambda uid: False)
@@ -62,6 +63,8 @@ async def test_screened_movie_stays_open_through_repairs_and_bulk_accept(
     )
     async with db_session() as s:
         assert not await find_broken_pending(s)
+        row = await s.get(IgnoreItem, 1)
+        assert row and not row.ignore
     result = await schema.schema.execute(
         """mutation Bulk($input: AcceptAllRecommendedInput!) {
             acceptAllRecommended(data: $input) { addedCount ignoredCount }
@@ -71,11 +74,126 @@ async def test_screened_movie_stays_open_through_repairs_and_bulk_accept(
         },
     )
     assert not result.errors
-    assert result.data == {"acceptAllRecommended": {"addedCount": 0, "ignoredCount": 0}}
+    assert result.data == {"acceptAllRecommended": {"addedCount": 0, "ignoredCount": 1}}
     async with db_session() as s:
         row = await s.get(IgnoreItem, 1)
-        assert row and not row.ignore and not row.added and row.attributes
+        assert row and row.ignore and not row.added and row.attributes
         assert row.attributes["ai"]["screened_out"]
+
+
+@pytest.mark.parametrize(
+    "ai",
+    [{"screened_out": True, "value": None}, {"value": True}],
+    ids=["screened", "recommended"],
+)
+@pytest.mark.parametrize(
+    ("columns", "failure"),
+    [
+        ({"ignore": True}, {}),
+        ({"added": True}, {}),
+        ({"defer_until": datetime(2999, 1, 1)}, {}),
+        ({}, {"failed": True}),
+    ],
+    ids=["ignored", "added", "deferred", "failed"],
+)
+async def test_bulk_accept_skips_handled_deferred_and_unassessed_titles(
+    monkeypatch: pytest.MonkeyPatch,
+    columns: dict[str, Any],
+    failure: dict[str, bool],
+    ai: dict[str, Any],
+) -> None:
+    before = {"ignore": False, "added": False, "defer_until": None, **columns}
+    monkeypatch.setattr(schema, "addMovie", lambda uid: pytest.fail(f"Added {uid}"))
+    await IgnoreItem.create(
+        item_type="mv",
+        uid="tt1",
+        title="test",
+        shown=True,
+        attributes={"ai": {**ai, **failure}},
+        **before,
+    )
+
+    result = await schema.schema.execute(
+        """mutation Bulk($input: AcceptAllRecommendedInput!) {
+            acceptAllRecommended(data: $input) { addedCount ignoredCount failures }
+        }""",
+        variable_values={
+            "input": {"ids": [str(GlobalID("IgnoreItem", "1"))], "itemType": "mv"}
+        },
+    )
+
+    assert not result.errors
+    assert result.data == {
+        "acceptAllRecommended": {"addedCount": 0, "ignoredCount": 0, "failures": []}
+    }
+    async with db_session() as s:
+        row = await s.get(IgnoreItem, 1)
+        assert row
+        assert {name: getattr(row, name) for name in before} == before
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        lambda: schema.schema.execute(
+            "mutation Retry($input: RetryAiInput!) { retryAi(data: $input) { id } }",
+            variable_values={"input": {"id": str(GlobalID("IgnoreItem", "1"))}},
+        ),
+        lambda: schema.schema.execute(
+            'mutation { recheckVisible(itemType: "mv") { id } }'
+        ),
+        lambda: mcp_server.retry_ai(1),
+        lambda: mcp_server.refresh_item(1),
+        lambda: mcp_server.recheck_visible("mv"),
+    ],
+    ids=["retry", "recheck", "mcp-retry", "mcp-refresh", "mcp-recheck"],
+)
+async def test_bulk_accept_leaves_a_screened_title_open_while_it_is_reviewed(
+    monkeypatch: pytest.MonkeyPatch, review: Callable[[], Awaitable[Any]]
+) -> None:
+    bulk_results: list[Any] = []
+
+    async def judge(kind: str, uid: str, title: str, attrs: dict[str, Any]) -> Any:
+        bulk_results.append(
+            await schema.schema.execute(
+                """mutation Bulk($input: AcceptAllRecommendedInput!) {
+                    acceptAllRecommended(data: $input) { addedCount ignoredCount }
+                }""",
+                variable_values={
+                    "input": {
+                        "ids": [str(GlobalID("IgnoreItem", "1"))],
+                        "itemType": "mv",
+                    }
+                },
+            )
+        )
+        return {**attrs, "ai": {"verdict": "add", "value": True}}
+
+    for module in (schema, mcp_server):
+        monkeypatch.setattr(module, "annotate_with_ai_async", judge)
+        monkeypatch.setattr(
+            module,
+            "refresh_visible_item_attributes",
+            lambda item: dict(item.attributes or {}),
+        )
+    await IgnoreItem.create(
+        item_type="mv",
+        uid="tt1",
+        title="test",
+        shown=True,
+        ignore=False,
+        attributes={"year": 2026, "ai": {"screened_out": True, "value": None}},
+    )
+
+    await review()
+
+    assert [r.data for r in bulk_results] == [
+        {"acceptAllRecommended": {"addedCount": 0, "ignoredCount": 0}}
+    ]
+    async with db_session() as s:
+        row = await s.get(IgnoreItem, 1)
+        assert row and not row.ignore
+        assert row.attributes == {"year": 2026, "ai": {"verdict": "add", "value": True}}
 
 
 @pytest.mark.parametrize("action", ["publish", "retry", "decided", "superseded"])

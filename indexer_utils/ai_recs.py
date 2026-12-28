@@ -89,6 +89,14 @@ def _add_attr(attrs: Dict[str, Any], show: Dict[str, Any], key: str) -> None:
         attrs[key] = [str(val)]
 
 
+def release_screen(item: IgnoreItem) -> None:
+    """Make a screened title unassessed. Commit this before judging it, or a bulk
+    accept that lands while the judge runs ignores it."""
+    attrs = item.attributes or {}
+    if (attrs.get("ai") or {}).get("screened_out"):
+        item.attributes = {k: v for k, v in attrs.items() if k != "ai"}
+
+
 def refresh_visible_item_attributes(item: IgnoreItem) -> Dict[str, Any]:
     attrs = dict(item.attributes or {})
     if item.item_type == "mv":

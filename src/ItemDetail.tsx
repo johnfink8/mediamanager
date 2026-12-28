@@ -83,8 +83,8 @@ const AIBlock: React.FC<{
             <div className="ai-text-label">{recommendation(ai)}</div>
             {screened && (
                 <div className="ai-reason">
-                    Still in your queue. Request a review to get the curator’s
-                    take.
+                    “Accept all recommended” will ignore this. Request a review
+                    to get the curator’s take.
                 </div>
             )}
             {note && <div className="ai-reason">{note}</div>}

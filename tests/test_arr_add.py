@@ -215,3 +215,46 @@ async def test_bulk_accept_reports_failed_adds_and_keeps_them_open(
     async with db_session() as session:
         row = await session.get(IgnoreItem, 1)
         assert row and not row.added and not row.ignore
+
+
+async def test_bulk_accept_adds_recommended_and_ignores_screened_titles(
+    arr: FakeArr,
+) -> None:
+    for item_type, uid, ai in (
+        ("mv", "tt7", {"value": True}),
+        ("tv", "7", {"value": True}),
+        ("mv", "tt8", {"screened_out": True, "value": None}),
+    ):
+        await IgnoreItem.create(
+            item_type=item_type,
+            uid=uid,
+            title=uid,
+            shown=True,
+            ignore=False,
+            attributes={"ai": ai},
+        )
+
+    result = await schema.schema.execute(
+        """mutation Bulk($input: AcceptAllRecommendedInput!) {
+            acceptAllRecommended(data: $input) { addedCount ignoredCount failures }
+        }""",
+        variable_values={
+            "input": {
+                "ids": [str(GlobalID("IgnoreItem", str(n))) for n in (1, 2, 3)],
+                "itemType": "mv",
+            }
+        },
+    )
+
+    assert not result.errors
+    assert result.data == {
+        "acceptAllRecommended": {"addedCount": 2, "ignoredCount": 1, "failures": []}
+    }
+    assert [post["title"] for post in arr.posts] == ["Movie", "Show"]
+    async with db_session() as session:
+        rows = [await session.get(IgnoreItem, n) for n in (1, 2, 3)]
+        assert [(r.added, r.ignore) for r in rows if r] == [
+            (True, True),
+            (True, True),
+            (False, True),
+        ]

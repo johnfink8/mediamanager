@@ -201,7 +201,7 @@ const ItemList: FC<{
                                             } = response.acceptAllRecommended;
                                             setAcceptFailures(failures);
                                             setAcceptMessage(
-                                                `Added ${addedCount}, skipped ${ignoredCount}`
+                                                `Added ${addedCount}, ignored ${ignoredCount}`
                                             );
                                             setTimeout(
                                                 () => setAcceptMessage(null),
