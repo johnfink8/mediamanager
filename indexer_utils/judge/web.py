@@ -1,5 +1,4 @@
-"""Brave Search (the judge's buzz, the MCP ``web_search`` tool) and a guarded
-static page fetch for the buzz.
+"""Brave Search and a guarded static page fetch.
 
 The URLs fetched come from search results, while this process sits on the
 Docker network next to Radarr, Sonarr, Authelia, Redis and Postgres, so

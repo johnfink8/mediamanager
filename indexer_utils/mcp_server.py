@@ -304,11 +304,9 @@ async def web_search(
 ) -> List[Dict[str, str]]:
     """Search the web (Brave) and return title, url, host, date and snippet.
 
-    Good for reviews, release news, or anything the library data doesn't cover.
     ``freshness`` limits results to the past day (pd), week (pw), month (pm) or
     year (py); omit it to search all time. ``date`` is "" when the page's age is
-    unknown. Results are search snippets, not full pages. Each call uses the
-    same metered search quota the candidate judge depends on.
+    unknown. Results are search snippets, not full pages.
     """
     return await brave_search(query, freshness, count)
 

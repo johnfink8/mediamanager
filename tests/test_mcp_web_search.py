@@ -8,11 +8,11 @@ import indexer_utils.mcp_server as mcp_server
 from indexer_utils.judge.web import WebError
 
 RESULT = {
-    "title": "Heat review",
+    "title": "pgvector release notes",
     "url": "https://a.com/r",
     "host": "a.com",
     "date": "2026-05-04",
-    "snippet": "A tense heist.",
+    "snippet": "What changed in this version.",
 }
 
 
@@ -31,10 +31,11 @@ def searches(monkeypatch):
 async def test_returns_results_and_passes_arguments(searches):
     async with Client(mcp_server.mcp) as client:
         result = await client.call_tool(
-            "web_search", {"query": "Heat review", "freshness": "py", "count": 5}
+            "web_search",
+            {"query": "pgvector release notes", "freshness": "py", "count": 5},
         )
     assert result.structured_content == {"result": [RESULT]}
-    assert searches == [("Heat review", "py", 5)]
+    assert searches == [("pgvector release notes", "py", 5)]
 
 
 @pytest.mark.parametrize(
@@ -43,7 +44,7 @@ async def test_returns_results_and_passes_arguments(searches):
 async def test_bad_arguments_never_reach_brave(searches, bad):
     async with Client(mcp_server.mcp) as client:
         with pytest.raises(ToolError):
-            await client.call_tool("web_search", {"query": "Heat", **bad})
+            await client.call_tool("web_search", {"query": "pgvector", **bad})
     assert searches == []
 
 
@@ -54,7 +55,7 @@ async def test_search_failure_message_reaches_the_client(monkeypatch):
     monkeypatch.setattr(mcp_server, "brave_search", failing)
     async with Client(mcp_server.mcp) as client:
         with pytest.raises(ToolError, match="brave search HTTP 429"):
-            await client.call_tool("web_search", {"query": "Heat"})
+            await client.call_tool("web_search", {"query": "pgvector"})
 
 
 async def test_is_annotated_read_only():
