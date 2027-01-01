@@ -1,4 +1,4 @@
-"""Brave Search and a guarded static page fetch for the judge's buzz.
+"""Brave Search and a guarded static page fetch.
 
 The URLs fetched come from search results, while this process sits on the
 Docker network next to Radarr, Sonarr, Authelia, Redis and Postgres, so
@@ -131,18 +131,23 @@ async def fetch_text(url: str) -> str:
 
 
 async def brave_search(
-    query: str, freshness: str, count: int = 10
+    query: str, freshness: Optional[str] = None, count: int = 10
 ) -> List[Dict[str, str]]:
-    """Brave web results as ``{title, url, host, date}``; ``date`` is the
-    page's age (YYYY-MM-DD) or "" when Brave has none. Raises ``WebError``."""
+    """Brave web results as ``{title, url, host, date, snippet}``; ``date`` is
+    the page's age (YYYY-MM-DD) or "" when Brave has none. ``freshness`` is a
+    Brave code (pd/pw/pm/py) or ``YYYY-MM-DDtoYYYY-MM-DD``; None searches all
+    time. Raises ``WebError``."""
     api_key = config("BRAVE_API_KEY", default="")
     if not api_key:
         raise WebError("BRAVE_API_KEY not configured")
+    params: Dict[str, Any] = {"q": query, "count": count, "text_decorations": "false"}
+    if freshness is not None:
+        params["freshness"] = freshness
     try:
         async with AsyncClient(timeout=TIMEOUT) as client:
             resp = await client.get(
                 BRAVE_ENDPOINT,
-                params={"q": query, "count": count, "freshness": freshness},
+                params=params,
                 headers={"X-Subscription-Token": api_key, "Accept": "application/json"},
             )
     except HTTPError as exc:
@@ -162,6 +167,7 @@ async def brave_search(
                 "url": r.get("url") or "",
                 "host": urlsplit(r.get("url") or "").netloc,
                 "date": age if re.match(r"\d{4}-\d{2}-\d{2}$", age) else "",
+                "snippet": r.get("description") or "",
             }
         )
     return out

@@ -122,7 +122,8 @@ async def test_brave_results_keep_only_real_dates(monkeypatch):
     def handler(request):
         assert request.url.params["freshness"] == "2025-01-01to2026-12-16"
         return httpx.Response(200, json={"web": {"results": [
-            {"title": "Review", "url": "https://a.com/r", "page_age": "2026-05-04T10:00:00"},
+            {"title": "Review", "url": "https://a.com/r", "page_age": "2026-05-04T10:00:00",
+             "description": "A tense heist."},
             {"title": "Undated", "url": "https://b.com/u"},
         ]}})  # fmt: skip
 
@@ -132,3 +133,16 @@ async def test_brave_results_keep_only_real_dates(monkeypatch):
         ("a.com", "2026-05-04"),
         ("b.com", ""),
     ]
+    assert [r["snippet"] for r in results] == ["A tense heist.", ""]
+
+
+async def test_brave_search_without_freshness_omits_the_param(monkeypatch):
+    monkeypatch.setattr(web, "config", lambda key, default=None: "key")
+
+    def handler(request):
+        assert "freshness" not in request.url.params
+        assert request.url.params["count"] == "3"
+        return httpx.Response(200, json={"web": {"results": []}})
+
+    _client_factory(monkeypatch, handler)
+    assert await web.brave_search("Heat", count=3) == []
