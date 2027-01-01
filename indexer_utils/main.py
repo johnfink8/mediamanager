@@ -6,12 +6,14 @@ import pathlib
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Dict
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastmcp.utilities.lifespan import combine_lifespans
 from jinja2 import Environment, PackageLoader, select_autoescape
 from pydantic import BaseModel
+from starlette.routing import Mount, Route
+from starlette.types import Receive, Scope, Send
 from strawberry.fastapi import GraphQLRouter
 from strawberry.subscriptions import GRAPHQL_TRANSPORT_WS_PROTOCOL, GRAPHQL_WS_PROTOCOL
 
@@ -69,16 +71,23 @@ app.include_router(graphql_app, prefix="/graphql")
 # Mount before the SPA catch-all (/{_path:path}) below, or that route would
 # swallow /mcp. Auth is enforced inside the MCP app via Authelia JWT, so this
 # must be exempted from nginx's Authelia forward-auth.
-app.mount("/mcp", mcp_app)
+mcp_mount = Mount("/mcp", app=mcp_app)
+app.router.routes.append(mcp_mount)
 
 
-# Clients POST to the bare `/mcp` (the advertised resource URL), but the mount
-# only serves `/mcp/`, and the SPA catch-all would otherwise swallow the
-# slashless form. Redirect it (307 preserves the POST + body).
-@app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
-async def _mcp_slash(request: Request) -> RedirectResponse:
-    target = "/mcp/" + (f"?{request.url.query}" if request.url.query else "")
-    return RedirectResponse(target, status_code=307)
+class SlashlessMCP:
+    """Serve the bare `/mcp` (the advertised resource URL) in place.
+
+    The mount only matches `/mcp/`, and MCP clients refuse to follow redirects,
+    so the request is handed to the mount under the path it expects.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        scope = {**scope, "path": "/mcp/", "raw_path": b"/mcp/"}
+        await mcp_mount(scope, receive, send)
+
+
+app.router.routes.append(Route("/mcp", endpoint=SlashlessMCP()))
 
 
 # OAuth discovery, served at both the bare and resource-path-suffixed paths a

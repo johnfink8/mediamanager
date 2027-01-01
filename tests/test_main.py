@@ -114,6 +114,14 @@ def test_index_returns_html(client_and_db):
     assert "<script" in html or "<link" in html
 
 
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+def test_mcp_answers_without_redirect(client_and_db, path):
+    client, _ = client_and_db
+    res = client.post(path, json={}, follow_redirects=False)
+    assert res.status_code == 401
+    assert "resource_metadata=" in res.headers["www-authenticate"]
+
+
 def test_query_items(run_graphql):
     query = """
     query ItemListQuery($itemType: String) {
