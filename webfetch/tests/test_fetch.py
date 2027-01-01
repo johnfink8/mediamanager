@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import io
+from types import SimpleNamespace
 
 import egress
 import extract
@@ -36,7 +37,9 @@ async def test_reads_shadow_dom_and_slots(internet):
     assert "Slotted name" in result.full
 
 
-@pytest.mark.parametrize("page", ["lazy", "pinned", "clipped", "scrolls-back", "grows"])
+@pytest.mark.parametrize(
+    "page", ["lazy", "pinned", "clipped", "pins", "scrolls-back", "grows"]
+)
 async def test_scrolls_to_trigger_lazy_content(internet, page):
     assert "Lazy text arrived" in (await server.read(f"{SITE}/{page}")).full
 
@@ -48,9 +51,10 @@ async def test_list_that_draws_only_what_is_in_view_is_read_whole(internet, kind
     assert result.notes == []
 
 
-async def test_list_too_long_to_show_at_once_says_text_is_missing(internet):
-    result = await server.read(f"{SITE}/virtual?rows=450")
-    assert "Row number 449 of" not in result.full
+@pytest.mark.parametrize("rows, kind", [(450, ""), (200, "&deaf"), (200, "&batch")])
+async def test_list_that_cannot_be_shown_at_once_says_so(internet, rows, kind):
+    result = await server.read(f"{SITE}/virtual?rows={rows}{kind}")
+    assert f"Row number {rows - 1} of" not in result.full
     assert any("draws only what is in view" in note for note in result.notes)
 
 
@@ -369,6 +373,20 @@ async def test_proxy_dying_before_a_download_is_not_blamed_on_the_site(
         await server.fetch(server.FetchRequest(url=f"{SITE}/kit.pdf"))
     assert caught.value.status_code == 500
     assert "through http://127.0.0.1:1" in caught.value.detail
+
+
+async def test_failed_handshake_in_a_download_is_the_sites(internet):
+    async def no_cookies(url):
+        return []
+
+    page = SimpleNamespace(context=SimpleNamespace(cookies=no_cookies))
+    document = SimpleNamespace(
+        url="https://site.example/kit.pdf",
+        headers={"content-type": "application/pdf"},
+        request=SimpleNamespace(headers={"user-agent": "test"}),
+    )
+    with pytest.raises(render.FetchError, match="could not download .*ConnectError"):
+        await render._download(page, document)
 
 
 async def test_waiting_for_a_browser_is_not_blamed_on_the_site(monkeypatch):

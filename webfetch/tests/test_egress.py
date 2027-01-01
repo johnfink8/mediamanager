@@ -136,6 +136,19 @@ async def test_a_broken_response_does_not_end_like_a_whole_one(internet, broken_
         await ask(b"GET http://site.example/ HTTP/1.1\r\n\r\n")
 
 
+@pytest.mark.parametrize("length, status", [(-5, 400), (1_000_001, 413)])
+async def test_request_body_sizes_are_limited(internet, length, status):
+    head = f"POST http://site.example/ HTTP/1.1\r\nContent-Length: {length}\r\n\r\n"
+    assert (await ask(head.encode())).startswith(f"HTTP/1.1 {status}".encode())
+    assert internet.dialed == []
+
+
+async def test_small_request_bodies_get_through(internet):
+    head = b"POST http://site.example/echo-body HTTP/1.1\r\nHost: site.example\r\n"
+    reply = await ask(head + b"Content-Length: 5\r\n\r\nquery")
+    assert reply.endswith(b"query")
+
+
 async def test_a_second_request_never_reaches_the_first_ones_host(internet):
     reply = await ask(
         b"GET http://site.example/echo HTTP/1.1\r\nHost: site.example\r\n"

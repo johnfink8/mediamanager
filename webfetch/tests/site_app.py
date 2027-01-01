@@ -105,7 +105,8 @@ PAGES = {
           list.style.background = 'linear-gradient(#eee, #ddd)';
         const delay = new URLSearchParams(location.search).get('delay');
         const draw = () => { const first = Math.floor(scrollY / tall);
-          const last = Math.min(rows, first + innerHeight / tall + 1);
+          const batch = location.search.includes('batch');
+          const last = Math.min(rows, first + (batch ? 30 : innerHeight / tall + 1));
           list.replaceChildren();
           for (let i = first; i < last; i++) { const p = document.createElement('p');
             p.style.cssText = `position:absolute;margin:0;top:${i * tall}px`;
@@ -113,8 +114,14 @@ PAGES = {
         let timer; const later = () => { clearTimeout(timer);
           timer = setTimeout(draw, delay); };
         const on = delay ? later : draw;
-        addEventListener('scroll', on); addEventListener('resize', on); draw();
+        addEventListener('scroll', on); draw();
+        if (!location.search.includes('deaf')) addEventListener('resize', on);
         </script>""",
+    "pins": """<body style="margin:0"><div style="height:6000px">Top</div>
+        <div id=end>Waiting</div><script>addEventListener('scroll', () => {
+          document.body.style.cssText += ';position:fixed;width:100%'; }, {once: true});
+        new IntersectionObserver((es) => { if (es.some(e => e.isIntersecting))
+          end.textContent = 'Lazy text arrived'; }).observe(end)</script>""",
     "scrolls-back": """<div style="height:6000px">Top</div><div id=end>Waiting</div>
         <script>onscroll = () => scrollTo(0, 0);
         new IntersectionObserver((es) => { if (es.some(e => e.isIntersecting))
@@ -248,6 +255,11 @@ async def logo() -> Response:
 @app.get("/echo")
 async def echo(request: Request) -> JSONResponse:
     return JSONResponse(dict(request.headers))
+
+
+@app.post("/echo-body")
+async def echo_body(request: Request) -> Response:
+    return Response(await request.body())
 
 
 @app.get("/{name}")

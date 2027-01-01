@@ -46,6 +46,8 @@ _lookups = ThreadPoolExecutor(64)
 _reference_lookups = ThreadPoolExecutor(2)
 IDLE_TIMEOUT = 60.0
 CHUNK = 64 * 1024
+# Request bodies are held in memory, which every fetch shares.
+MAX_BODY = 1_000_000
 HOP_BY_HOP = {"connection", "proxy-connection", "keep-alive", "proxy-authorization"}
 
 Streams = Tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -182,8 +184,12 @@ async def _forward_http(
         raise Refused("501 Not Implemented", "chunked request bodies are not supported")
     try:
         port, length = parts.port or 80, int(headers.get("content-length", "0"))
+        if length < 0:
+            raise ValueError("negative content length")
     except ValueError as exc:
         raise Refused("400 Bad Request", "malformed port or content length") from exc
+    if length > MAX_BODY:
+        raise Refused("413 Content Too Large", f"request body over {MAX_BODY} bytes")
     upstream = await connect(parts.hostname, port)
     opened.append(upstream[1])
     path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")

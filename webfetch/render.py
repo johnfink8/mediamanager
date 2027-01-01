@@ -599,6 +599,17 @@ async def _landed_on_page(page: Page, watch: _Watch, url: str) -> bool:
     return not _is_file(document)
 
 
+def _proxy_unreachable(exc: BaseException) -> bool:
+    """Whether httpx failed on its way to the proxy. It reports that and a failed TLS
+    handshake with the site as the same error; only the causes differ."""
+    cause: Optional[BaseException] = exc
+    while cause:
+        if isinstance(cause, (ConnectionRefusedError, socket.gaierror)):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
+
+
 async def _download(page: Page, document: Response) -> Fetched:
     """Fetch a file again, as the browser asked for it: Playwright can't hand over
     the body of one that Chromium opened in a viewer."""
@@ -633,12 +644,11 @@ async def _download(page: Page, document: Response) -> Fetched:
                         raise FetchError(
                             f"{url} is larger than {MAX_DOWNLOAD // 1_000_000} MB"
                         )
-    except httpx.ConnectError as exc:
-        # The proxy does the connecting to the site; this is the way to the proxy.
-        raise RuntimeError(
-            f"could not download {url} through {EGRESS_URL}: {exc!r}"
-        ) from exc
     except httpx.HTTPError as exc:
+        if _proxy_unreachable(exc):
+            raise RuntimeError(
+                f"could not download {url} through {EGRESS_URL}: {exc!r}"
+            ) from exc
         if refusal := await egress_refusal(url):
             raise refusal.error(url) from exc
         raise FetchError(f"could not download {url}: {exc!r}") from exc
@@ -676,9 +686,12 @@ async def _capture(
     resized = await _fit(page)
     draws_in_view = stuck or await page.evaluate(DRAWS_IN_VIEW_JS, seen)
     if draws_in_view:
+        # A dialog that opened during the scrolling may have pinned the page.
+        await page.evaluate(UNLOCK_JS)
         await _show_at_once(page)
     if resized or draws_in_view:
         settled = await _settle(page, watch, RESETTLE_LIMIT) and settled
+    undrawn = draws_in_view and await page.evaluate(DRAWS_IN_VIEW_JS, seen)
     if not await _landed_on_page(page, watch, url):
         return None
     progress.stage = "capturing it"
@@ -686,9 +699,9 @@ async def _capture(
     assert window is not None
     document, unloaded = watch.document, watch.unloaded
     elsewhere = watch.lacking_elsewhere
-    height = int(await page.evaluate(HEIGHT_JS))
     snapshot = await page.evaluate(SNAPSHOT_JS, MAX_HTML)
     lacking = await page.evaluate(UNCOVER_JS, _site(page.url))
+    height = int(await page.evaluate(HEIGHT_JS))
     screens, total = await _screenshots(page)
     if watch.document is not document or page.url.startswith("chrome-error:"):
         raise FetchError(f"{url} went to another page while it was being captured")
@@ -708,10 +721,10 @@ async def _capture(
             "code or data from other sites did not load, often only ads or trackers: "
             f"{_listed(elsewhere)}"
         )
-    if draws_in_view and height > window["height"]:
+    if undrawn or (draws_in_view and height > window["height"]):
         notes.append(
-            "the page draws only what is in view and is too long to show at once, so "
-            "some of it is missing"
+            "the page draws only what is in view and could not be shown all at once, "
+            "so some of it is missing"
         )
     elif height > max(reached, window["height"]):
         notes.append(
