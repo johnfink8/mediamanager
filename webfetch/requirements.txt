@@ -1,0 +1,9 @@
+# The browser build is tied to the playwright version; bump them together.
+playwright==1.66.1
+beautifulsoup4
+markdownify==1.2.4
+pypdf[crypto]>=6,<7
+charset-normalizer
+fastapi
+uvicorn
+httpx

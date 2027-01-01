@@ -37,15 +37,26 @@ Full-stack media manager app: **FastAPI + Strawberry GraphQL** backend (Python),
 - `alembic/` — DB migrations
 - `tests/` — Python unit tests (run against a real pgvector Postgres, see below)
 - `e2e/` — Playwright end-to-end tests
+- `webfetch/` — the browser service behind the MCP `web_fetch` tool (own images and tests)
 - `scripts/postgres-init/` — `create-test-db.sql`, mounted as Postgres `initdb.d` by the compose files to create the test DB
 
 ## MCP Server (claude.ai connector)
 
-`indexer_utils/mcp_server.py` exposes a native **MCP** endpoint mounted at `/mcp` in `main.py` (via `mcp.http_app(path="/")` + `combine_lifespans` so FastMCP's session-manager lifespan runs alongside the scheduler's). It's a curated tool surface (read: open/decided candidates, scheduled jobs, `recommend`, `web_search`; write: `add_item`, `ignore_item`, `retry_ai`, `set_recommendation_preference`, `recheck_visible`) wrapping the same helpers the GraphQL resolvers use.
+`indexer_utils/mcp_server.py` exposes a native **MCP** endpoint mounted at `/mcp` in `main.py` (via `mcp.http_app(path="/")` + `combine_lifespans` so FastMCP's session-manager lifespan runs alongside the scheduler's). It's a curated tool surface (read: open/decided candidates, scheduled jobs, `recommend`, `web_search`, `web_fetch`; write: `add_item`, `ignore_item`, `retry_ai`, `set_recommendation_preference`, `recheck_visible`) wrapping the same helpers the GraphQL resolvers use.
 
 - **Auth**: Authelia acts as the OIDC provider. The connector gets a JWT access token from Authelia and presents it as a bearer token; `JWTVerifier` validates it against Authelia's JWKS (issuer + audience). Config via `MCP_OIDC_ISSUER`, `MCP_OIDC_JWKS_URI`, `MCP_RESOURCE_URL`, `MCP_BASE_URL`; `MCP_AUTH_DISABLED=true` bypasses auth for local/dev.
 - **Discovery**: we serve RFC 9728 protected-resource metadata ourselves from `main.py` (`/.well-known/oauth-protected-resource[/mcp]`) because FastMCP mis-derives `resource`/path under an ASGI sub-mount (upstream issue #1348). `PROTECTED_RESOURCE_METADATA.resource` MUST equal the `JWTVerifier` audience **and** the Authelia client's audience, or tokens validate to the wrong `aud` and silently fail.
 - **nginx**: `/mcp` and `/.well-known/oauth-protected-resource` must be proxied to the app **without** Authelia forward-auth (`auth_request`) — the JWT is the gate, not the session cookie. These are server-side, gitignored configs.
+
+### Web pages (`webfetch/`)
+
+`web_fetch` opens a page in real Chromium and returns **screenshots** (default) or its text as markdown (`view="text"`: link URLs, quotes, PDFs). `indexer_utils/web_fetch.py` calls the `webfetch` service and caches the rendered page in Redis for 15 minutes, so paging doesn't reload it.
+
+- `render.py` runs one fresh browser per fetch, waits for the page to settle, scrolls it for lazy content and cuts screens to the size Claude reads without downscaling. `snapshot.js` serializes the displayed DOM (shadow roots included), `uncover.js` removes overlays before the screenshots, `extract.py` turns the snapshot into markdown.
+- **Network**: pages are untrusted and the app's neighbours are unauthenticated, so the browser sits on an `internal` Docker network whose only exit is `webfetch-egress` (`egress.py`), which resolves each name itself and connects only to public addresses on ports 80/443. Never attach `webfetch` to another network.
+- **Sandbox**: Chromium's own sandbox stays on, which needs `seccomp_profile.json` and `SYS_CHROOT`. It refuses to start if the sandbox doesn't work, the proxy lets a private address through, or the container has a direct route out.
+- Anything that leaves a page incomplete (the site's own requests failing, unloaded frames, hidden overlays, cut-offs) goes into `notes`. A 502 from the service is the site's doing (`FetchError`); a 500 is ours and is logged with its traceback. It doesn't disguise itself or solve bot checks: those pages fail with the reason.
+- The judge's buzz still uses the static `judge/web.py` fetch, because its rubric was tuned on those excerpts.
 
 ## Database
 
@@ -136,4 +147,10 @@ Unit tests run **against a real pgvector Postgres** (the cosine-distance / JSONB
 docker compose -f docker-compose.test.yml run --build --rm pytest
 ```
 
-Run this locally before committing test changes rather than push-and-watch-CI. `pytest-asyncio` is in `asyncio_mode=auto` (see `pyproject.toml`). The same compose file also wires the Playwright e2e stack (`db_init` → `app` → `seeder` → `playwright`).
+Run this locally before committing test changes rather than push-and-watch-CI. `pytest-asyncio` is in `asyncio_mode=auto` (see `pyproject.toml`). `webfetch/` has its own suite, run in its own image against real Chromium:
+
+```bash
+docker compose -f docker-compose.test.yml run --build --rm webfetch-pytest
+```
+
+The same compose file also wires the Playwright e2e stack (`db_init` → `app` → `seeder` → `playwright`).
