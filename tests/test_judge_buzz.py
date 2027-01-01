@@ -141,8 +141,20 @@ async def test_failed_web_search_fails_the_buzz(monkeypatch: Any) -> None:
 async def test_failed_article_is_kept_with_its_error(monkeypatch: Any) -> None:
     async def search(query: str, freshness: str) -> Any:
         return [
-            {"title": "t", "url": "https://imdb.com/x", "host": "imdb.com", "date": ""},
-            {"title": "t", "url": "https://a.com/r", "host": "a.com", "date": ""},
+            {
+                "title": "t",
+                "url": "https://imdb.com/x",
+                "host": "imdb.com",
+                "date": "",
+                "snippet": "s",
+            },
+            {
+                "title": "t",
+                "url": "https://a.com/r",
+                "host": "a.com",
+                "date": "",
+                "snippet": "s",
+            },
         ]
 
     async def fetch(url: str) -> str:
@@ -155,3 +167,4 @@ async def test_failed_article_is_kept_with_its_error(monkeypatch: Any) -> None:
     assert out["articles"] == [
         {"url": "https://a.com/r", "error": "HTTP 403 for https://a.com/r"}
     ]
+    assert all("snippet" not in r for r in out["search"]["results"])

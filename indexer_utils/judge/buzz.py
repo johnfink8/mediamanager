@@ -193,7 +193,10 @@ async def research_buzz(
         results = await brave_search(query, f"{start}to{today}")
     except WebError as exc:
         raise BuzzError(f"web search failed: {exc}") from exc
-    search = {"query": query, "results": results}
+    # Stored in the ``ai`` block, which the MCP list tools return whole, so the
+    # snippets are left out.
+    kept = [{k: r[k] for k in ("title", "url", "host", "date")} for r in results]
+    search = {"query": query, "results": kept}
     urls = [r["url"] for r in results if not any(h in r["host"] for h in SKIP_HOSTS)][
         :ARTICLES
     ]

@@ -13,7 +13,7 @@ import asyncio
 import functools
 import logging
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
+from typing import Annotated, Any, Awaitable, Callable, Dict, List, Literal, Optional
 
 from decouple import config
 from fastmcp import FastMCP
@@ -21,7 +21,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import RemoteAuthProvider
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 from mcp.types import ToolAnnotations
-from pydantic import AnyHttpUrl
+from pydantic import AnyHttpUrl, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -31,6 +31,7 @@ from indexer_utils.ai_recs import (
     release_screen,
 )
 from indexer_utils.compat import assess_compatibility
+from indexer_utils.judge.web import WebError, brave_search
 from indexer_utils.models import (
     IgnoreItem,
     MovieRecommendationRecord,
@@ -145,6 +146,7 @@ _READ_ONLY_TOOLS = {
     "diagnose_video",
     "get_video_job",
     "check_compatibility",
+    "web_search",
 }
 _DESTRUCTIVE_TOOLS = {"sonarr_regrab_episode", "repair_video"}
 
@@ -153,18 +155,19 @@ def safe_tool(fn: Callable[..., Awaitable[Any]]) -> Any:
     """Register an MCP tool: clean error surfacing + read/write annotations.
 
     A tool (or a helper it calls) signals an actionable negative result with
-    ``ValueError`` (not found, bad input, nothing to do) or ``VdiagError`` (the
-    sidecar reported a problem). We convert those to ``ToolError`` so the model
-    sees the real message even with masking on; anything else propagates and is
-    masked as an internal error. We also stamp MCP read-only/destructive hints
-    (from the sets above) so the connector can group permissions.
+    ``ValueError`` (not found, bad input, nothing to do), ``VdiagError`` (the
+    sidecar reported a problem) or ``WebError`` (the web search failed). We
+    convert those to ``ToolError`` so the model sees the real message even with
+    masking on; anything else propagates and is masked as an internal error. We
+    also stamp MCP read-only/destructive hints (from the sets above) so the
+    connector can group permissions.
     """
 
     @functools.wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
             return await fn(*args, **kwargs)
-        except (ValueError, VdiagError) as exc:
+        except (ValueError, VdiagError, WebError) as exc:
             raise ToolError(str(exc)) from exc
 
     read_only = fn.__name__ in _READ_ONLY_TOOLS
@@ -291,6 +294,23 @@ async def list_decided(
 async def scheduled_jobs() -> List[Dict[str, Any]]:
     """List the persistent scheduler jobs and their next run times."""
     return list_scheduled_jobs()
+
+
+@safe_tool
+async def web_search(
+    query: Annotated[str, Field(min_length=1, max_length=400)],
+    freshness: Optional[Literal["pd", "pw", "pm", "py"]] = None,
+    count: Annotated[int, Field(ge=1, le=20)] = 10,
+) -> List[Dict[str, str]]:
+    """Search the web (Brave) and return title, url, host, date and snippet.
+
+    Good for reviews, release news, or anything the library data doesn't cover.
+    ``freshness`` limits results to the past day (pd), week (pw), month (pm) or
+    year (py); omit it to search all time. ``date`` is "" when the page's age is
+    unknown. Results are search snippets, not full pages. Each call uses the
+    same metered search quota the candidate judge depends on.
+    """
+    return await brave_search(query, freshness, count)
 
 
 @safe_tool
