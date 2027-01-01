@@ -113,3 +113,21 @@ services:
       - sh
       - -c
       - "pip install --quiet pytest pytest-asyncio && pytest --asyncio-mode=auto tests/ -q"
+
+  # webfetch/'s tests, in its own image: they drive real Chromium against a
+  # local site, so they need its sandbox settings, and no route to the internet.
+  # Run with: docker compose -f docker-compose.test.yml run --build --rm webfetch-pytest
+  webfetch-pytest:
+    build:
+      context: ./webfetch
+      target: test
+    init: true
+    security_opt:
+      - seccomp=./webfetch/seccomp_profile.json
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT]
+    networks: [no_route]
+
+networks:
+  no_route:
+    internal: true

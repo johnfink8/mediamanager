@@ -93,9 +93,39 @@ services:
       - redis
       - db
       - vdiag
-    networks: [proxy]
+      - webfetch
+    networks: [proxy, webfetch]
     ports:
       - 8000:8000
+  webfetch:
+    # Real Chromium behind the MCP web_fetch tool. It runs pages nobody vetted, so
+    # it has no route out (see the webfetch network) except webfetch-egress.
+    build:
+      context: ./webfetch
+      target: browser
+    init: true
+    # Docker's default profile blocks the user namespaces Chromium's sandbox is
+    # built from, and dropping SYS_CHROOT blocks its chroot.
+    security_opt:
+      - seccomp=./webfetch/seccomp_profile.json
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT]
+    mem_limit: 4g
+    restart: unless-stopped
+    depends_on:
+      webfetch-egress:
+        condition: service_healthy
+    networks: [webfetch]
+  webfetch-egress:
+    # Proxy that connects to public addresses only.
+    build:
+      context: ./webfetch
+      target: egress
+    init: true
+    cap_drop: [ALL]
+    mem_limit: 256m
+    restart: unless-stopped
+    networks: [webfetch, webfetch_out]
   builder:
     build:
       context: .
@@ -111,6 +141,7 @@ services:
       - redis
       - db
       - vdiag
+      - webfetch
     volumes:
       - .:/opt/servermonitor
     ports:
@@ -119,7 +150,7 @@ services:
       - ./dev_server.sh
     environment:
       - DEBUG=1
-    networks: [proxy]
+    networks: [proxy, webfetch]
   nginx:
     build:
       context: .
@@ -161,4 +192,11 @@ volumes:
 
 networks:
   proxy:
+    driver: bridge
+  # No route to the internet, the LAN or the host.
+  webfetch:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  webfetch_out:
     driver: bridge
